@@ -66,7 +66,7 @@ export function SettingsScreen() {
   }
 
   const shown = fiber?.node ?? node;
-  const canEditRpc = fiber?.rpcSettingsEnabled === true;
+  const sandbox = fiber?.mode !== "live";
 
   return (
     <div className="space-y-4">
@@ -76,7 +76,7 @@ export function SettingsScreen() {
           With no reachable fnn node, RainPeg runs the {SANDBOX_MODE_LABEL}. That mode implements the fnn v0.10.1 methods this product uses, including SHA-256 hold invoices. It is not a live channel.
         </p>
         <p className="text-sm leading-relaxed text-mist">
-          {LIVE_MODE_LABEL} turns on when <span className="font-mono text-foam">FIBER_RPC_URL</span> answers <span className="font-mono text-foam">node_info</span>. A self-hosted operator can also allow one shared settings URL. The header badge names the mode that is actually in use.
+          {LIVE_MODE_LABEL} turns on only when the server <span className="font-mono text-foam">FIBER_RPC_URL</span> answers <span className="font-mono text-foam">node_info</span> and live covers are enabled. RainPeg does not store a visitor address.
         </p>
         <dl className="grid gap-2 text-sm">
           <div>
@@ -109,22 +109,32 @@ export function SettingsScreen() {
           void save(url);
         }}
       >
-        <h3 className="font-medium">Optional live RPC</h3>
+        <h3 className="font-medium">Server Fiber address</h3>
         <p className="text-xs leading-relaxed text-mist">
-          {canEditRpc
-            ? "The server stores one shared URL and refuses loopback, link-local, and private addresses. Do not paste a token."
-            : "The public demo does not accept a visitor-supplied RPC URL, so this page cannot be used to send the server anywhere. Live mode is FIBER_RPC_URL, set by the operator. Self-hosting can open this field with RAINPEG_ALLOW_RPC_SETTINGS=1."}
+          {sandbox
+            ? "Save stays off in Judge Sandbox. The Fiber address is read from FIBER_RPC_URL on the server, so one visitor cannot change it for everyone."
+            : "Live mode is already using the server FIBER_RPC_URL. This page does not accept a different address."}
         </p>
         <input
           value={url}
           onChange={(event) => setUrl(event.target.value)}
           placeholder="https://your-public-fnn.example:8227"
-          disabled={!canEditRpc}
-          className="focus-ring w-full rounded-2xl border border-white/10 bg-black/20 px-3 py-3 text-sm text-foam disabled:opacity-60"
+          disabled
+          title="The Fiber RPC URL is read from FIBER_RPC_URL on the server."
+          className="w-full cursor-not-allowed rounded-2xl border border-white/10 bg-white/5 px-3 py-3 text-sm text-mist opacity-50"
         />
         <div className="flex flex-wrap gap-2">
-          <button type="submit" disabled={busy !== null || !canEditRpc} className="focus-ring rounded-2xl bg-foam px-4 py-2 text-sm font-semibold text-ink disabled:opacity-60">
-            {busy === "save" ? "Saving…" : "Save RPC URL"}
+          <button
+            type="submit"
+            disabled
+            title={
+              sandbox
+                ? "Disabled in Judge Sandbox. RainPeg reads FIBER_RPC_URL from the server and does not save a visitor address."
+                : "Disabled. Live mode already uses the server FIBER_RPC_URL."
+            }
+            className="cursor-not-allowed rounded-2xl bg-white/5 px-4 py-2 text-sm font-semibold text-mist opacity-50"
+          >
+            Save RPC URL
           </button>
           <button
             type="button"
@@ -133,17 +143,6 @@ export function SettingsScreen() {
             onClick={() => void test()}
           >
             {busy === "test" ? "Probing…" : "Test connection"}
-          </button>
-          <button
-            type="button"
-            disabled={busy !== null || !canEditRpc}
-            className="focus-ring rounded-2xl px-4 py-2 text-sm text-mist disabled:opacity-60"
-            onClick={() => {
-              setUrl("");
-              void save(null);
-            }}
-          >
-            Clear and use sandbox
           </button>
         </div>
         {message ? <p className="text-sm text-mist">{message}</p> : null}

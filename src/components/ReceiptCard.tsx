@@ -3,13 +3,14 @@
 import { useState } from "react";
 import Link from "next/link";
 
-import { formatMm, weatherLabel } from "@/lib/format";
+import { formatInstant, formatMm, weatherLabel } from "@/lib/format";
 import { formatCkbAmount, formatNgnFromCkb, formatUsdFromCkb } from "@/lib/money";
 import type { PublicShift } from "@/lib/types";
 
 export function ReceiptCard({ shift }: { shift: PublicShift }) {
   const paid = shift.status === "paid";
   const refunded = shift.status === "refunded";
+  const cancelled = shift.status === "cancelled";
   const title = paid ? "Instant payout receipt" : refunded ? "Dry-shift refund" : "Hold cancelled";
   return (
     <article data-testid="receipt" className="panel rounded-3xl p-5" aria-live="polite">
@@ -36,27 +37,29 @@ export function ReceiptCard({ shift }: { shift: PublicShift }) {
         <Field label="payment_hash" value={shift.paymentHash} />
         {paid && shift.preimage ? <Field label="preimage" value={shift.preimage} /> : null}
         {shift.payoutPaymentHash ? <Field label="keysend payment_hash" value={shift.payoutPaymentHash} /> : null}
-        <div>
-          <dt className="text-mist">Trigger</dt>
-          <dd className="break-words">
-            {shift.oracleLabel ?? "—"} · {formatMm(shift.rainfallMmHr)} mm/hr · threshold {shift.thresholdMmHr.toFixed(1)}
-          </dd>
-          <dd className="break-words text-mist">
-            {shift.oracleSource === "open-meteo" ? "Open-Meteo observation" : "Demo override, not an Open-Meteo observation"} ·{" "}
-            {shift.observedAt ?? "—"}
-            {shift.weatherCode != null ? ` · ${weatherLabel(shift.weatherCode)}` : ""}
-          </dd>
-        </div>
+        {cancelled ? null : (
+          <div>
+            <dt className="text-mist">Trigger</dt>
+            <dd className="break-words">
+              {shift.oracleLabel ?? "—"} · {formatMm(shift.rainfallMmHr)} mm/hr · threshold {shift.thresholdMmHr.toFixed(1)}
+            </dd>
+            <dd className="break-words text-mist">
+              {shift.oracleSource === "open-meteo" ? "Open-Meteo observation" : "Demo override, not an Open-Meteo observation"} ·{" "}
+              {formatInstant(shift.observedAt)}
+              {shift.weatherCode != null ? ` · ${weatherLabel(shift.weatherCode)}` : ""}
+            </dd>
+          </div>
+        )}
         {shift.liveObservedAt ? (
           <div>
             <dt className="text-mist">Open-Meteo timestamp</dt>
             <dd>
-              {shift.liveObservedAt} · {formatMm(shift.liveRainfallMmHr)} mm/hr
+              {formatInstant(shift.liveObservedAt)} · {formatMm(shift.liveRainfallMmHr)} mm/hr
               {shift.oracleSource === "judge-demo" ? " (did not trigger this payout)" : ""}
             </dd>
           </div>
         ) : null}
-        <Field label="Oracle attestation" value={shift.oracleHash ?? "—"} />
+        {cancelled ? null : <Field label="Oracle attestation" value={shift.oracleHash ?? "—"} />}
         {shift.latencyMs != null ? (
           <div>
             <dt className="text-mist">Fiber latency</dt>

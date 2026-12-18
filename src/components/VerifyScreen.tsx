@@ -1,29 +1,33 @@
 "use client";
 
-import { useSearchParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
 
 import { CopyButton } from "@/components/ReceiptCard";
 import { notifyRpc } from "@/components/Shell";
-import { formatMm } from "@/lib/format";
+import { formatInstant, formatMm } from "@/lib/format";
 import { formatCkbAmount } from "@/lib/money";
 import type { Verification } from "@/lib/types";
 
 export function VerifyScreen() {
   const params = useSearchParams();
+  const router = useRouter();
   const initial = params.get("hash") ?? "";
+  const looked = useRef("");
   const [hash, setHash] = useState(initial);
   const [result, setResult] = useState<Verification | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (initial) void lookup(initial);
+    if (!initial || looked.current === initial) return;
+    looked.current = initial;
+    void lookup(initial, false);
     // The hash in the URL is the receipt to open.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initial]);
 
-  async function lookup(value: string) {
+  async function lookup(value: string, writeUrl: boolean) {
     setBusy(true);
     setError(null);
     setResult(null);
@@ -32,6 +36,11 @@ export function VerifyScreen() {
       const body = (await response.json()) as { verification?: Verification; error?: string };
       if (!response.ok || !body.verification) throw new Error(body.error || "No receipt.");
       setResult(body.verification);
+      const normalized = body.verification.paymentHash;
+      looked.current = normalized;
+      if (writeUrl && normalized !== initial) {
+        router.replace(`/verify?hash=${encodeURIComponent(normalized)}`, { scroll: false });
+      }
       notifyRpc();
     } catch (err) {
       setError(err instanceof Error ? err.message : "No receipt.");
@@ -51,7 +60,7 @@ export function VerifyScreen() {
           className="mt-4 flex flex-col gap-2 sm:flex-row"
           onSubmit={(event) => {
             event.preventDefault();
-            void lookup(hash);
+            void lookup(hash, true);
           }}
         >
           <input
@@ -74,6 +83,11 @@ export function VerifyScreen() {
       </section>
       {result ? (
         <section className="panel space-y-3 rounded-3xl p-5" data-testid="verify-result">
+          {result.oracleSource && result.oracleSource !== "open-meteo" ? (
+            <p data-testid="demo-badge" className="rounded-2xl border border-amber/40 bg-amber/15 px-3 py-2 text-sm font-medium text-amber">
+              Judge demo trigger, not live weather
+            </p>
+          ) : null}
           <h3 className="font-serif text-2xl">
             {result.roleName} · {result.cityName}
           </h3>
@@ -84,7 +98,7 @@ export function VerifyScreen() {
             <Check
               ok={result.liveOracleMatches === true}
               label="Open-Meteo payload hash"
-              detail={`${result.liveObservedAt ?? ""} · ${formatMm(result.liveRainfallMmHr)} mm/hr`}
+              detail={`${formatInstant(result.liveObservedAt)} · ${formatMm(result.liveRainfallMmHr)} mm/hr`}
             />
           ) : null}
           <p className="text-sm text-mist">
@@ -95,7 +109,7 @@ export function VerifyScreen() {
           <HashLine label="payment_hash" value={result.paymentHash} />
           {result.preimage ? <HashLine label="preimage" value={result.preimage} /> : <p className="text-sm text-mist">Preimage withheld. The hold was not settled.</p>}
           {result.oracleHash ? <HashLine label="oracle hash" value={result.oracleHash} /> : null}
-          {result.observedAt ? <p className="text-sm text-mist">Observed {result.observedAt}</p> : null}
+          {result.observedAt ? <p className="text-sm text-mist">Observed {formatInstant(result.observedAt)}</p> : null}
           {result.latencyMs != null ? <p className="text-sm text-mist">Settlement Fiber calls {result.latencyMs.toFixed(1)} ms</p> : null}
         </section>
       ) : null}

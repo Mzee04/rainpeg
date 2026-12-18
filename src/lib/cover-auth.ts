@@ -23,6 +23,10 @@ export function liveCoversEnabled(env: Record<string, string | undefined> = proc
   return env.RAINPEG_ALLOW_LIVE_COVERS === "1";
 }
 
+export function demoSettlementAllowed(coverMode: string, deploymentLive: boolean): boolean {
+  return coverMode !== "live" && !deploymentLive;
+}
+
 export function redactRpc<T>(value: T): { value: T; preimageRevealed: boolean } {
   let preimageRevealed = false;
   const walk = (input: unknown): unknown => {

@@ -1,4 +1,4 @@
-import { formatMm } from "@/lib/format";
+import { formatMm, hourlyBarPercent } from "@/lib/format";
 
 export function Gauge({
   value,
@@ -37,15 +37,18 @@ export function Gauge({
       {hourly && hourly.length > 0 ? (
         <div className="mt-4">
           <p className="text-[11px] uppercase tracking-wide text-mist">Hourly rain, each bar is the previous hour</p>
-          <div className="mt-2 flex h-12 items-end gap-1">
-            {hourly.slice(0, 16).map((hour, index) => (
-              <div
-                key={`${index}-${hour}`}
-                className="flex-1 rounded-sm bg-rain/70"
-                style={{ height: `${Math.max(6, Math.min(100, (hour / max) * 100))}%` }}
-                title={`${formatMm(hour)} mm`}
-              />
-            ))}
+          <div className="mt-2 flex h-16 items-end gap-1">
+            {hourly.slice(0, 16).map((hour, index, series) => {
+              const peak = Math.max(...series.filter((value) => value > 0), 0);
+              return (
+                <div
+                  key={`${index}-${hour}`}
+                  className="flex-1 rounded-sm bg-rain/70"
+                  style={{ height: `${hourlyBarPercent(hour, peak)}%` }}
+                  title={`${formatMm(hour)} mm`}
+                />
+              );
+            })}
           </div>
         </div>
       ) : null}

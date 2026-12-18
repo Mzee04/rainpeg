@@ -3,10 +3,11 @@
 import { useEffect, useState } from "react";
 
 import { Gauge } from "@/components/Gauge";
+import { PudgeProof } from "@/components/PudgeProof";
 import { ReceiptCard } from "@/components/ReceiptCard";
 import { notifyRpc, useFiberStatus } from "@/components/Shell";
 import { CITIES, ROLES, STAKES, THRESHOLDS, type RoleId } from "@/lib/catalog";
-import { formatCountdown, formatMm, weatherLabel } from "@/lib/format";
+import { formatInstant, formatMm, formatRainWindow, formatShiftClock, weatherLabel } from "@/lib/format";
 import { identity, PITCH, POSITIONING } from "@/lib/identity";
 import { formatCkbAmount, formatNgnFromCkb, formatUsdFromCkb, payoutCkb, PRICE_NOTE } from "@/lib/money";
 import type { PublicShift } from "@/lib/types";
@@ -24,7 +25,9 @@ export function HomeScreen() {
   const [shifts, setShifts] = useState<PublicShift[]>([]);
   const [tokens, setTokens] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [pendingScroll, setPendingScroll] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -37,6 +40,14 @@ export function HomeScreen() {
     return () => window.clearInterval(timer);
   }, []);
 
+  useEffect(() => {
+    if (!pendingScroll) return;
+    const node = document.getElementById("live-shift");
+    if (!node) return;
+    node.scrollIntoView({ behavior: "smooth", block: "start" });
+    setPendingScroll(false);
+  }, [pendingScroll, shifts]);
+
   async function refresh() {
     const response = await fetch("/api/shifts");
     const body = (await response.json()) as { shifts?: PublicShift[]; error?: string };
@@ -46,7 +57,7 @@ export function HomeScreen() {
   async function lock(event: React.FormEvent) {
     event.preventDefault();
     setBusy("lock");
-    setError(null);
+    setFormError(null);
     try {
       const payload: Record<string, unknown> = {
         roleId,
@@ -70,10 +81,10 @@ export function HomeScreen() {
       rememberCoverToken(body.shift.id, body.actionToken);
       setTokens(readCoverTokens());
       setShifts((current) => [body.shift!, ...current.filter((shift) => shift.id !== body.shift!.id)]);
+      setPendingScroll(true);
       notifyRpc();
-      document.getElementById("live-shift")?.scrollIntoView({ behavior: "smooth", block: "start" });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not lock the hold.");
+      setFormError(err instanceof Error ? err.message : "Could not lock the hold.");
     } finally {
       setBusy(null);
     }
@@ -81,7 +92,7 @@ export function HomeScreen() {
 
   async function act(id: string, action: string) {
     setBusy(action);
-    setError(null);
+    setActionError(null);
     try {
       const response = await fetch(`/api/shifts/${id}`, {
         method: "POST",
@@ -93,7 +104,7 @@ export function HomeScreen() {
       setShifts((current) => [body.shift!, ...current.filter((shift) => shift.id !== body.shift!.id)]);
       notifyRpc();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Fiber call failed.");
+      setActionError(err instanceof Error ? err.message : "Fiber call failed.");
     } finally {
       setBusy(null);
     }
@@ -108,9 +119,8 @@ export function HomeScreen() {
     <div className="space-y-4">
       <section className="panel rounded-3xl p-5">
         <p className="text-[11px] uppercase tracking-[0.18em] text-rain">{identity.track}</p>
-        <blockquote className="mt-3 font-serif text-2xl leading-snug text-foam sm:text-3xl">“{PITCH}”</blockquote>
+        <blockquote className="mt-3 font-serif text-2xl leading-snug text-foam">“{PITCH}”</blockquote>
         <p className="mt-3 text-sm font-medium text-amber">{POSITIONING}</p>
-        <p className="mt-3 max-w-2xl text-sm leading-relaxed text-mist">{identity.description}</p>
       </section>
 
       {featured ? (
@@ -119,19 +129,19 @@ export function HomeScreen() {
           canControl={canControl}
           busy={busy}
           now={now}
-          error={error}
+          error={actionError}
           onAction={(action) => act(featured.id, action)}
         />
       ) : null}
 
-      <form onSubmit={lock} className="panel min-w-0 space-y-5 rounded-3xl p-5">
-        <div>
+      <form onSubmit={lock} className="panel min-w-0 grid gap-4 rounded-3xl p-4 lg:grid-cols-2 lg:items-start lg:gap-3 lg:p-5">
+        <div className="lg:col-span-2">
           <h2 className="font-serif text-2xl">Lock a cover</h2>
           <p className="text-sm text-mist">One hold invoice. The pool pays the rebate only if rain crosses your line.</p>
         </div>
-        <fieldset>
+        <fieldset className="lg:col-span-2">
           <legend className="text-xs uppercase tracking-wide text-mist">Role</legend>
-          <div className="mt-2 grid gap-2">
+          <div className="mt-2 grid gap-2 lg:grid-cols-3">
             {ROLES.map((item) => (
               <button
                 key={item.id}
@@ -149,14 +159,14 @@ export function HomeScreen() {
         </fieldset>
         <fieldset>
           <legend className="text-xs uppercase tracking-wide text-mist">City</legend>
-          <div className="mt-2 flex min-w-0 gap-2 overflow-x-auto pb-1">
+          <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-2">
             {CITIES.map((city) => (
               <button
                 key={city.id}
                 type="button"
                 data-testid={`city-${city.id}`}
                 aria-pressed={cityId === city.id}
-                className={`focus-ring min-w-[8.5rem] rounded-2xl border px-3 py-2 text-left ${choice(cityId === city.id)}`}
+                className={`focus-ring rounded-2xl border px-3 py-2 text-left ${choice(cityId === city.id)}`}
                 onClick={() => setCityId(city.id)}
               >
                 <span className="block text-sm">{city.name}</span>
@@ -167,7 +177,7 @@ export function HomeScreen() {
               type="button"
               data-testid="city-custom"
               aria-pressed={cityId === "custom"}
-              className={`focus-ring min-w-[8.5rem] rounded-2xl border px-3 py-2 text-left ${choice(cityId === "custom")}`}
+              className={`focus-ring rounded-2xl border px-3 py-2 text-left ${choice(cityId === "custom")}`}
               onClick={() => setCityId("custom")}
             >
               <span className="block text-sm">Custom pin</span>
@@ -206,6 +216,7 @@ export function HomeScreen() {
             </div>
           ) : null}
         </fieldset>
+        <div className="space-y-3">
         <div className="grid gap-4 sm:grid-cols-2">
           <fieldset>
             <legend className="text-xs uppercase tracking-wide text-mist">Rainfall threshold</legend>
@@ -258,7 +269,6 @@ export function HomeScreen() {
             </span>
           </p>
         </div>
-        <p className="text-[11px] leading-relaxed text-mist">{PRICE_NOTE}</p>
         {fiber?.mode === "live" ? (
           <label className="block text-xs text-mist">
             Rider Fiber pubkey for the keysend rebate
@@ -270,7 +280,7 @@ export function HomeScreen() {
             />
           </label>
         ) : null}
-        {error ? <p className="text-sm text-storm">{error}</p> : null}
+        {formError ? <p className="text-sm text-storm">{formError}</p> : null}
         <button
           type="submit"
           data-testid="lock-hold"
@@ -284,7 +294,12 @@ export function HomeScreen() {
           {formatCkbAmount(stake)} ({formatUsdFromCkb(stake)} · {formatNgnFromCkb(stake)}). Rain at or above {threshold.toFixed(1)} mm/hr pays{" "}
           {formatCkbAmount(rebate)} ({formatUsdFromCkb(rebate)} · {formatNgnFromCkb(rebate)}).
         </p>
+        <p className="text-[11px] leading-relaxed text-mist">{PRICE_NOTE}</p>
+        </div>
       </form>
+      <p className="max-w-2xl text-sm leading-relaxed text-mist">{identity.description}</p>
+
+      <PudgeProof />
 
       <section className="grid gap-3 sm:grid-cols-2">
         <Why
@@ -326,7 +341,7 @@ function ShiftCard({
           <h2 className="font-serif text-2xl">{shift.roleName}</h2>
           <p className="text-sm text-mist">
             {shift.cityName}
-            {shift.country !== "Custom" ? `, ${shift.country}` : ""} · {formatCountdown(shift.endsAt, now)}
+            {shift.country !== "Custom" ? `, ${shift.country}` : ""} · {formatShiftClock(shift.status, shift.endsAt, now)}
           </p>
         </div>
         <span className="rounded-full border border-white/15 px-2 py-1 text-xs capitalize text-mist">{shift.status.replaceAll("_", " ")}</span>
@@ -334,11 +349,11 @@ function ShiftCard({
       <Gauge value={shift.rainfallMmHr} threshold={shift.thresholdMmHr} hourly={shift.hourlyMm} />
       {shift.observedAt ? (
         <p className="text-xs text-mist">
-          {shift.oracleLabel} · {shift.observedAt}
+          {shift.oracleLabel} · {formatInstant(shift.observedAt)}
           {shift.rawMillimetres != null && shift.intervalSeconds ? (
             <>
               {" "}
-              · {formatMm(shift.rawMillimetres)} mm over {shift.intervalSeconds}s → {formatMm(shift.rainfallMmHr)} mm/hr
+              · {formatRainWindow(shift.rawMillimetres, shift.intervalSeconds)} → {formatMm(shift.rainfallMmHr)} mm/hr
             </>
           ) : null}
           {shift.weatherCode != null ? ` · ${weatherLabel(shift.weatherCode)}` : ""}

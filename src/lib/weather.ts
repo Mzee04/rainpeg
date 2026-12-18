@@ -76,6 +76,17 @@ export function buildDemoReading(input: {
   };
 }
 
+export function openMeteoTimeToUtc(local: string, offsetSeconds: number): string {
+  if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(local)) {
+    const parsed = new Date(local);
+    return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : new Date().toISOString();
+  }
+  const asUtc = Date.parse(`${local}Z`);
+  if (!Number.isFinite(asUtc)) return new Date().toISOString();
+  const offset = Number.isFinite(offsetSeconds) ? offsetSeconds : 0;
+  return new Date(asUtc - offset * 1000).toISOString();
+}
+
 export function openMeteoUrl(latitude: number, longitude: number): string {
   const url = new URL("https://api.open-meteo.com/v1/forecast");
   url.searchParams.set("latitude", String(latitude));
@@ -106,6 +117,7 @@ export async function fetchOpenMeteo(input: {
   const payloadRaw = await response.text();
   if (payloadRaw.length > 500_000) throw new Error("Open-Meteo payload was unexpectedly large");
   const parsed = JSON.parse(payloadRaw) as {
+    utc_offset_seconds?: number;
     current?: {
       time?: string;
       interval?: number;
@@ -128,7 +140,9 @@ export async function fetchOpenMeteo(input: {
       ? parsed.hourly.rain
       : [];
   const hourlyMm = hourlySource.filter((value): value is number => typeof value === "number").slice(0, 24);
-  const observedAt = typeof current.time === "string" ? current.time : new Date().toISOString();
+  const offset = typeof parsed.utc_offset_seconds === "number" ? parsed.utc_offset_seconds : 0;
+  const observedAt =
+    typeof current.time === "string" ? openMeteoTimeToUtc(current.time, offset) : new Date().toISOString();
   return {
     source: "open-meteo",
     label: "Check Live Open-Meteo Rainfall",

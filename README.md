@@ -35,7 +35,7 @@ The rebate keysend carries the oracle hash in `custom_records` key `0x1` (a u16 
 ## Two modes, labeled in the header
 
 - **Judge Sandbox · Simulated Fiber RPC** is the default whenever `node_info` cannot reach a node. It is a server-side state machine of the methods above: real SHA-256, the real hold lifecycle (`Open` → `Received` → `Paid` / `Cancelled`), and channel balance updates. Invoice signatures are `null` because this process does not hold a node key. Sandbox pubkeys are stable stand-ins, not secp256k1 points you should fund. The sandbox `chain_hash` is not CKB Pudge genesis.
-- **Live Fiber Testnet RPC** turns on only when the operator sets both `FIBER_RPC_URL` and `RAINPEG_ALLOW_LIVE_COVERS=1`, and `node_info` answers. Without that pair the header stays on the Judge Sandbox, even if a node URL is present. The public demo does not let a visitor choose that URL. A live hold stays `Open` until some other Fiber wallet pays the invoice. RainPeg will not pretend that payment happened, and it will not settle a live cover inside the sandbox. Set `RAINPEG_ALLOW_RPC_SETTINGS=1` only on a deployment you operate yourself.
+- **Live Fiber Testnet RPC** turns on only when the operator sets both `FIBER_RPC_URL` and `RAINPEG_ALLOW_LIVE_COVERS=1`, and `node_info` answers. Without that pair the header stays on the Judge Sandbox, even if a node URL is present. The Fiber address is that env var only. RainPeg does not store a visitor-supplied URL. A live hold stays `Open` until some other Fiber wallet pays the invoice. RainPeg will not pretend that payment happened, and it will not settle a live cover inside the sandbox. Judge demo storm and dry settlement return 403 while live mode is on.
 
 On a live node the settle and the keysend are two RPC calls, not one transaction. The sandbox applies both before it saves state, so a failed keysend does not leave a half-updated demo channel.
 
@@ -75,7 +75,15 @@ Optional live node, unset by default:
 # FIBER_RPC_URL=https://your-public-fnn.example:8227
 ```
 
-Leave both unset and the published app stays on the Judge Sandbox with live Open-Meteo. `FIBER_RPC_URL` is optional. Live covers also need `RAINPEG_ALLOW_LIVE_COVERS=1`. The in-app URL field stays off unless `RAINPEG_ALLOW_RPC_SETTINGS=1`, so a public visitor cannot point the server at an arbitrary host. The browser that locks a hold keeps a cover key for the rainfall controls. Another visitor can read the pool and verify a receipt, and cannot settle that hold.
+Leave both unset and the published app stays on the Judge Sandbox with live Open-Meteo. `FIBER_RPC_URL` is optional. Live covers also need `RAINPEG_ALLOW_LIVE_COVERS=1`. The in-app URL field stays off. Each browser gets an HttpOnly `rainpeg_session` cookie. Covers and the inspector log stay on that session. The pool totals are the shared demo channel, and another visitor's custom pin label is not shown. Verify still opens a receipt from a payment hash, so a judge can share that link. The browser that locks a hold keeps a cover key for the rainfall controls.
+
+## Live CKB Pudge Testnet Proof (fnn v0.10.1)
+
+These are verified on-chain CKB Pudge testnet transactions, plus the Fiber payment hashes from that lifecycle. The hashes are off-chain Fiber identifiers, not L1 transaction ids.
+
+- Faucet funding, 10,000 CKB each to the pool and rider nodes: https://pudge.explorer.nervos.org/transaction/0xc8587a3a63e5ee7cd913b5886daab97446e2bdaa2d0b5c4822121839f4fedd14
+- 5,000 CKB Fiber channel funding (`ChannelReady`): https://pudge.explorer.nervos.org/transaction/0x8bfecc7113a6b2174fb7f8b198031e1fffb657206f087e925b1d5296912fb574
+- 20 CKB SHA-256 hold invoice `0x5e19abcb167ecc6f47ff670463d8877cf157948cd1f0a2dd020061f424425a9a`, locked then settled, then a 200 CKB Fiber keysend storm payout `0x4bb2b5c2ca7d9c52040f1452cfb5f2b027cbc967dc96402b80fa93032b56727f`.
 
 `docs/e2e-run-trace.json` and `docs/e2e-run-trace.md` are the output of `npm run e2e` against live Open-Meteo plus the Fiber engine.
 

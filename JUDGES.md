@@ -30,7 +30,17 @@ RainPeg is a parametric Rain Guarantee / micro-weather rebate pool for outdoor s
 
 0:52 Open **Verify**, paste the payment hash, and confirm the preimage match, invoice `Paid`, and oracle hash match.
 
-If there is time, lock a second cover and tap **End Dry Shift (0.0 mm/hr)**. That path calls `cancel_invoice`, restores the channel, and does not reveal the preimage.
+If there is time, lock a second cover and tap **End Dry Shift (0.0 mm/hr)**. That path calls `cancel_invoice`, restores the channel, and does not reveal the preimage. A cancelled receipt omits the empty trigger and oracle rows. A storm receipt on Verify shows an amber **Judge demo trigger, not live weather** badge, and the address bar keeps `?hash=` so the receipt link can be copied.
+
+Each browser has its own covers and inspector log. The pool page is the shared demo channel. Custom pin labels from another browser are not listed.
+
+## Live CKB Pudge Testnet Proof (fnn v0.10.1)
+
+The cover screen links the verified Pudge testnet transactions. The Fiber payment hashes below are off-chain and are shown as hashes, not as explorer transactions.
+
+- Faucet funding, 10,000 CKB each to the pool and rider nodes: https://pudge.explorer.nervos.org/transaction/0xc8587a3a63e5ee7cd913b5886daab97446e2bdaa2d0b5c4822121839f4fedd14
+- 5,000 CKB Fiber channel funding (`ChannelReady`): https://pudge.explorer.nervos.org/transaction/0x8bfecc7113a6b2174fb7f8b198031e1fffb657206f087e925b1d5296912fb574
+- 20 CKB SHA-256 hold invoice `0x5e19abcb167ecc6f47ff670463d8877cf157948cd1f0a2dd020061f424425a9a`, locked then settled, then a 200 CKB Fiber keysend storm payout `0x4bb2b5c2ca7d9c52040f1452cfb5f2b027cbc967dc96402b80fa93032b56727f`.
 
 ## Roadmap
 

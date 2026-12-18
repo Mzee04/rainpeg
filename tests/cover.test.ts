@@ -106,7 +106,7 @@ describe("cover settlement", () => {
     expect(reading.breached).toBe(false);
     const watched = await observe(engine, shift, reading);
     expect(watched.status).toBe("locked");
-    expect(watched.liveObservedAt).toBe("2026-12-17T18:00");
+    expect(watched.liveObservedAt).toBe("2026-12-17T18:00:00.000Z");
     expect(watched.hourlyMm).toEqual([0.2, 1.2]);
   });
 

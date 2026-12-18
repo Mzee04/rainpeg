@@ -97,12 +97,18 @@ export function parseCoverInput(body: unknown): CoverInput {
 }
 
 export function toPublic(shift: ShiftRecord): PublicShift {
-  const { actionToken: _actionToken, preimage, payoutPreimage, ...rest } = shift;
+  const { actionToken: _actionToken, sessionId: _sessionId, preimage, payoutPreimage, ...rest } = shift;
   return {
     ...rest,
     preimage: shift.status === "paid" ? preimage : null,
     payoutPreimage: shift.status === "paid" ? payoutPreimage : null,
   };
+}
+
+export function shareCover(shift: ShiftRecord, viewerSession: string): PublicShift {
+  const pub = toPublic(shift);
+  if (shift.sessionId === viewerSession || shift.cityId !== "custom") return pub;
+  return { ...pub, cityName: "Custom pin", latitude: null, longitude: null };
 }
 
 export async function createCover(
@@ -205,6 +211,7 @@ export async function createCover(
     latencyMs: null,
     settledAt: null,
     actionToken: newActionToken(),
+    sessionId: "",
   };
 }
 
@@ -424,7 +431,10 @@ function resolvePlace(input: CoverInput) {
 }
 
 function numberValue(value: unknown, field: string): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) throw new CoverError(`${field} must be a number.`);
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    const label = field.charAt(0).toUpperCase() + field.slice(1);
+    throw new CoverError(`${label} must be a number.`);
+  }
   return value;
 }
 

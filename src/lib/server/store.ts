@@ -49,9 +49,17 @@ export async function saveSandbox(sql: Sql, version: number, state: SandboxState
 
 export async function insertShift(sql: Sql, shift: ShiftRecord): Promise<void> {
   await sql(
-    `insert into shifts (id, payment_hash, payout_payment_hash, status, created_at, payload)
-     values ($1, $2, $3, $4, $5, $6)`,
-    [shift.id, shift.paymentHash, shift.payoutPaymentHash, shift.status, shift.createdAt, JSON.stringify(shift)],
+    `insert into shifts (id, payment_hash, payout_payment_hash, status, created_at, payload, session_id)
+     values ($1, $2, $3, $4, $5, $6, $7)`,
+    [
+      shift.id,
+      shift.paymentHash,
+      shift.payoutPaymentHash,
+      shift.status,
+      shift.createdAt,
+      JSON.stringify(shift),
+      shift.sessionId,
+    ],
   );
 }
 
@@ -62,8 +70,10 @@ export async function updateShift(sql: Sql, shift: ShiftRecord): Promise<void> {
   );
 }
 
-export async function shiftById(sql: Sql, id: string): Promise<ShiftRecord | null> {
-  const rows = await sql<{ payload: string }>("select payload from shifts where id = $1", [id]);
+export async function shiftById(sql: Sql, id: string, sessionId?: string): Promise<ShiftRecord | null> {
+  const rows = sessionId
+    ? await sql<{ payload: string }>("select payload from shifts where id = $1 and session_id = $2", [id, sessionId])
+    : await sql<{ payload: string }>("select payload from shifts where id = $1", [id]);
   return rows[0] ? (JSON.parse(rows[0].payload) as ShiftRecord) : null;
 }
 
@@ -75,8 +85,13 @@ export async function shiftByHash(sql: Sql, hash: string): Promise<ShiftRecord |
   return rows[0] ? (JSON.parse(rows[0].payload) as ShiftRecord) : null;
 }
 
-export async function listShifts(sql: Sql): Promise<ShiftRecord[]> {
-  const rows = await sql<{ payload: string }>("select payload from shifts order by created_at desc");
+export async function listShifts(sql: Sql, sessionId?: string): Promise<ShiftRecord[]> {
+  const rows = sessionId
+    ? await sql<{ payload: string }>(
+        "select payload from shifts where session_id = $1 order by created_at desc",
+        [sessionId],
+      )
+    : await sql<{ payload: string }>("select payload from shifts order by created_at desc");
   return rows.map((row) => JSON.parse(row.payload) as ShiftRecord);
 }
 
@@ -96,10 +111,10 @@ export async function pruneShifts(sql: Sql): Promise<void> {
   }
 }
 
-export async function insertLogs(sql: Sql, calls: RpcLog[]): Promise<void> {
+export async function insertLogs(sql: Sql, calls: RpcLog[], sessionId: string): Promise<void> {
   for (const call of calls) {
     const redacted = redactRpc(call);
-    await sql("insert into rpc_log (id, created_at, payload) values ($1, $2, $3)", [
+    await sql("insert into rpc_log (id, created_at, payload, session_id) values ($1, $2, $3, $4)", [
       randomUUID(),
       call.at,
       JSON.stringify({
@@ -107,6 +122,7 @@ export async function insertLogs(sql: Sql, calls: RpcLog[]): Promise<void> {
         preimageRevealed: call.preimageRevealed || redacted.preimageRevealed,
         id: undefined,
       }),
+      sessionId,
     ]);
   }
   if (calls.length > 0) {
@@ -114,9 +130,10 @@ export async function insertLogs(sql: Sql, calls: RpcLog[]): Promise<void> {
   }
 }
 
-export async function recentLogs(sql: Sql): Promise<RpcLog[]> {
+export async function recentLogs(sql: Sql, sessionId: string): Promise<RpcLog[]> {
   const rows = await sql<{ id: string; payload: string }>(
-    "select id, payload from rpc_log order by created_at desc limit 40",
+    "select id, payload from rpc_log where session_id = $1 order by created_at desc limit 40",
+    [sessionId],
   );
   return rows.map((row) => {
     const parsed = JSON.parse(row.payload) as RpcLog;

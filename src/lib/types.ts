@@ -53,10 +53,13 @@ export type ShiftRecord = {
   latencyMs: number | null;
   settledAt: string | null;
   actionToken: string;
+  sessionId: string;
 };
 
-export type PublicShift = Omit<ShiftRecord, "preimage" | "actionToken"> & {
+export type PublicShift = Omit<ShiftRecord, "preimage" | "actionToken" | "sessionId" | "latitude" | "longitude"> & {
   preimage: string | null;
+  latitude: number | null;
+  longitude: number | null;
 };
 
 export type RpcLog = {

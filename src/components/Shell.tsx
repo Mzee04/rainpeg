@@ -102,15 +102,15 @@ export function Shell({ children }: { children: React.ReactNode }) {
               );
             })}
           </nav>
-          <button
-            type="button"
-            className="focus-ring mt-3 flex w-full items-center justify-between rounded-2xl border border-white/10 bg-white/5 px-3 py-2 text-sm text-foam lg:hidden"
-            onClick={() => setOpen(true)}
-          >
-            <span>Fiber Protocol Inspector</span>
-            <span className="text-mist">{calls.length} calls</span>
-          </button>
         </header>
+        <button
+          type="button"
+          className="focus-ring mt-4 flex w-full items-center justify-between rounded-2xl border border-white/10 bg-white/5 px-3 py-2 text-sm text-foam lg:hidden"
+          onClick={() => setOpen(true)}
+        >
+          <span>Fiber Protocol Inspector</span>
+          <span className="text-mist">{calls.length} calls</span>
+        </button>
 
         <div className="mt-5 grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
           <main className="min-w-0">{children}</main>

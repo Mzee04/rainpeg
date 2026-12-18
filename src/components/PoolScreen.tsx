@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 
 import { notifyRpc } from "@/components/Shell";
-import { formatMm } from "@/lib/format";
+import { channelStateLabel, formatMm } from "@/lib/format";
 import { formatCkbAmount } from "@/lib/money";
 import type { PoolView } from "@/lib/types";
 
@@ -31,7 +31,9 @@ export function PoolScreen() {
       <section className="panel rounded-3xl p-5">
         <p className="text-xs uppercase tracking-wide text-mist">{pool.modeLabel}</p>
         <h2 className="font-serif text-3xl">Weather pool</h2>
-        <p className="mt-1 text-sm text-mist">Seeded demo liquidity. Rebates leave the local balance. Dry shifts return the hold.</p>
+        <p className="mt-1 text-sm text-mist">
+          Shared demo pool. Totals include every browser. Your covers stay on this browser, and other custom pins are not shown by name.
+        </p>
         <dl className="mt-4 grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
           <Stat label="Active covers" value={String(pool.activeCovers)} />
           <Stat label="Rebates paid" value={String(pool.payoutsFired)} />
@@ -41,7 +43,7 @@ export function PoolScreen() {
       </section>
       {pool.channels.map((channel) => (
         <section key={channel.channelId} className="panel rounded-3xl p-5">
-          <h3 className="font-medium">Channel {channel.state}</h3>
+          <h3 className="font-medium">{channelStateLabel(channel.state)}</h3>
           <dl className="mt-3 grid grid-cols-2 gap-3 text-sm">
             <Stat label="Pool outbound" value={`${channel.localCkb} CKB`} />
             <Stat label="Held covers" value={`${channel.heldCkb} CKB`} />
@@ -54,7 +56,7 @@ export function PoolScreen() {
       <section className="panel rounded-3xl p-5">
         <h3 className="font-serif text-2xl">Covers</h3>
         {pool.shifts.length === 0 ? (
-          <p className="mt-2 text-sm text-mist">No covers yet. Lock a Fiber hold on the cover screen.</p>
+          <p className="mt-2 text-sm text-mist">No covers from this browser yet. The totals above count the shared demo pool.</p>
         ) : (
           <ul className="mt-3 divide-y divide-white/10">
             {pool.shifts.map((shift) => (
