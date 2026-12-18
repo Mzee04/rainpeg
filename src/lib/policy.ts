@@ -14,17 +14,44 @@ export function isOpenCover(shift: Pick<ShiftRecord, "status" | "endsAt">, now =
   return true;
 }
 
+const DEFAULT_INTERVAL_SECONDS = 900;
+
+export function observationCoversShift(
+  shift: Pick<ShiftRecord, "startedAt" | "endsAt">,
+  observedAt: string,
+  intervalSeconds?: number | null,
+): boolean | null {
+  const at = Date.parse(observedAt);
+  const start = Date.parse(shift.startedAt);
+  const end = Date.parse(shift.endsAt);
+  if (!Number.isFinite(at) || !Number.isFinite(start) || !Number.isFinite(end)) return null;
+  const seconds =
+    intervalSeconds != null && Number.isFinite(intervalSeconds) && intervalSeconds > 0
+      ? intervalSeconds
+      : DEFAULT_INTERVAL_SECONDS;
+  const obsEnd = at + seconds * 1000;
+  return at < end && obsEnd > start;
+}
+
 export function observationProblem(
   shift: Pick<ShiftRecord, "startedAt" | "endsAt">,
   observedAt: string,
   now: Date,
+  intervalSeconds?: number | null,
 ): string | null {
   const at = Date.parse(observedAt);
   const start = Date.parse(shift.startedAt);
-  const end = Date.parse(shift.endsAt);
   if (!Number.isFinite(at)) return "The observation time is not a real timestamp.";
-  if (at < start) return "This observation is before the covered shift.";
-  if (at > end) return "This observation is after the covered shift.";
+  const covers = observationCoversShift(shift, observedAt, intervalSeconds);
+  if (covers === null) return "The observation time is not a real timestamp.";
+  if (!covers) {
+    const seconds =
+      intervalSeconds != null && Number.isFinite(intervalSeconds) && intervalSeconds > 0
+        ? intervalSeconds
+        : DEFAULT_INTERVAL_SECONDS;
+    if (at + seconds * 1000 <= start) return "This observation is before the covered shift.";
+    return "This observation is after the covered shift.";
+  }
   const clock = now.getTime();
   if (clock - at > STALE_MS) return "This observation is more than 30 minutes old.";
   if (at - clock > FUTURE_MS) return "This observation is more than 5 minutes ahead of the server clock.";

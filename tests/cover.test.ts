@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { cancelCover, createCover, observe, payout, reconcilePayout, refund, toPublic, verifyReceipt } from "@/lib/cover";
+import { observationProblem } from "@/lib/policy";
 import { SandboxEngine } from "@/lib/fiber/engine";
 import { ckbToShannons, sha256OfHex } from "@/lib/fiber/codec";
 import { initialSandboxState, SandboxNode } from "@/lib/fiber/sandbox";
@@ -171,12 +172,47 @@ describe("cover settlement", () => {
         longitude: shift.longitude,
         observedAt,
       });
-    await expect(payout(engine, shift, storm("2026-12-17T17:59:00.000Z"), when)).rejects.toThrow(/before the covered shift/);
+    await expect(payout(engine, shift, storm("2026-12-17T16:59:00.000Z"), when)).rejects.toThrow(/before the covered shift/);
     await expect(payout(engine, shift, storm("2026-12-17T22:00:01.000Z"), new Date("2026-12-17T22:00:01.000Z"))).rejects.toThrow(/after the covered shift/);
     await expect(payout(engine, shift, storm("2026-12-17T18:00:00.000Z"), new Date("2026-12-17T18:31:00.000Z"))).rejects.toThrow(/30 minutes old/);
     await expect(payout(engine, shift, storm("2026-12-17T18:06:00.000Z"), when)).rejects.toThrow(/5 minutes ahead/);
     const paid = await payout(engine, shift, storm("2026-12-17T18:05:00.000Z"), new Date("2026-12-17T18:05:00.000Z"));
     expect(paid.status).toBe("paid");
+  });
+
+  it("accepts the Open-Meteo bucket that overlaps the shift and rejects buckets that do not", async () => {
+    const shift = { startedAt: "2026-12-18T10:00:00.000Z", endsAt: "2026-12-18T14:00:00.000Z" };
+    const now = new Date("2026-12-18T10:00:00.000Z");
+    expect(observationProblem(shift, "2026-12-18T09:00:00.000Z", now, 900)).toMatch(/before the covered shift/);
+    expect(observationProblem(shift, "2026-12-18T16:00:00.000Z", new Date("2026-12-18T16:00:00.000Z"), 900)).toMatch(
+      /after the covered shift/,
+    );
+    const started = new Date("2026-12-18T09:22:00.000Z");
+    expect(
+      observationProblem(
+        { startedAt: "2026-12-18T09:22:00.000Z", endsAt: "2026-12-18T13:22:00.000Z" },
+        "2026-12-18T09:15:00.000Z",
+        started,
+        900,
+      ),
+    ).toBeNull();
+    const engine = fiber();
+    const coverShift = await createCover(engine, cover, started);
+    const reading = {
+      ...buildDemoReading({
+        kind: "dry" as const,
+        paymentHash: coverShift.paymentHash,
+        thresholdMmHr: coverShift.thresholdMmHr,
+        city: coverShift.cityName,
+        latitude: coverShift.latitude,
+        longitude: coverShift.longitude,
+        observedAt: "2026-12-18T09:15:00.000Z",
+      }),
+      intervalSeconds: 900,
+    };
+    const watched = await observe(engine, coverShift, reading, started);
+    expect(watched.observedAt).toBe("2026-12-18T09:15:00.000Z");
+    expect(watched.weatherStatus).toBe("ok");
   });
 
   it("keeps a failed keysend in payout_pending and pays on reconcile without settling twice", async () => {

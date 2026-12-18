@@ -18,7 +18,7 @@ import { RIDER_PUBKEY } from "@/lib/fiber/sandbox";
 import { LIVE_MODE_LABEL, SANDBOX_MODE_LABEL } from "@/lib/identity";
 import { newActionToken } from "@/lib/cover-auth";
 import { payoutCkb } from "@/lib/money";
-import { observationProblem } from "@/lib/policy";
+import { observationCoversShift, observationProblem } from "@/lib/policy";
 import type { PublicShift, ShiftRecord, Verification } from "@/lib/types";
 import { crossesThreshold, type WeatherReading } from "@/lib/weather";
 
@@ -256,7 +256,7 @@ export async function refreshHold(engine: FiberEngine, shift: ShiftRecord): Prom
 }
 
 export function assertWeatherWindow(shift: ShiftRecord, reading: WeatherReading, now: Date): void {
-  const problem = observationProblem(shift, reading.observedAt, now);
+  const problem = observationProblem(shift, reading.observedAt, now, reading.intervalSeconds);
   if (problem) throw new CoverError(problem, 409);
 }
 
@@ -491,9 +491,8 @@ export async function verifyReceipt(engine: FiberEngine, shift: ShiftRecord): Pr
         outgoingShannons === expected &&
         (outgoing.recipient == null || outgoing.recipient === shift.rebatePubkey)
       : null;
-  const observed = shift.observedAt ? Date.parse(shift.observedAt) : NaN;
-  const windowOk = Number.isFinite(observed)
-    ? observed >= Date.parse(shift.startedAt) && observed <= Date.parse(shift.endsAt)
+  const windowOk = shift.observedAt
+    ? observationCoversShift(shift, shift.observedAt, shift.intervalSeconds)
     : null;
   return {
     found: true,
