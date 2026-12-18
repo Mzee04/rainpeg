@@ -3,6 +3,7 @@ import "server-only";
 import { headers } from "next/headers";
 
 import { CoverError } from "@/lib/cover";
+import { clientIpFrom } from "@/lib/policy";
 
 export async function sessionId(): Promise<string> {
   const headerStore = await headers();
@@ -13,8 +14,6 @@ export async function sessionId(): Promise<string> {
 
 export async function visitorKey(): Promise<string> {
   const headerStore = await headers();
-  const forwarded = headerStore.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "";
-  const ip = (forwarded || headerStore.get("x-real-ip") || "").slice(0, 80);
-  if (ip) return `ip:${ip}`;
-  return `session:${await sessionId()}`;
+  const ip = clientIpFrom((name) => headerStore.get(name));
+  return `${await sessionId()}:${ip}`;
 }

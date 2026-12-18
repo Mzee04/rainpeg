@@ -19,6 +19,7 @@ export async function sql<T = Record<string, unknown>>(
   params: unknown[] = [],
 ): Promise<T[]> {
   if (databaseUrl !== "") {
+    await ensureMigrations();
     cache.dbPool ??= new pg.Pool({ connectionString: databaseUrl, max: 5 });
     return (await cache.dbPool.query(text, params)).rows as T[];
   }
@@ -28,6 +29,7 @@ export async function sql<T = Record<string, unknown>>(
 
 export async function transaction<T>(fn: (query: Sql) => Promise<T>): Promise<T> {
   if (databaseUrl !== "") {
+    await ensureMigrations();
     cache.dbPool ??= new pg.Pool({ connectionString: databaseUrl, max: 5 });
     const client = await cache.dbPool.connect();
     try {
@@ -77,6 +79,46 @@ function enqueue<T>(fn: () => Promise<T>): Promise<T> {
     () => undefined,
   );
   return run;
+}
+
+let migrating: Promise<void> | null = null;
+
+export function ensureMigrations(): Promise<void> {
+  migrating ??= applyPostgresMigrations().catch((error: unknown) => {
+    migrating = null;
+    throw error;
+  });
+  return migrating;
+}
+
+async function applyPostgresMigrations(): Promise<void> {
+  if (databaseUrl === "") return;
+  cache.dbPool ??= new pg.Pool({ connectionString: databaseUrl, max: 5 });
+  const client = await cache.dbPool.connect();
+  try {
+    await client.query("select pg_advisory_lock($1)", [7272741]);
+    await client.query(
+      "create table if not exists schema_migrations (name text primary key, applied_at timestamptz not null default now())",
+    );
+    const done = new Set(
+      (await client.query<{ name: string }>("select name from schema_migrations")).rows.map((row) => row.name),
+    );
+    const files = (await readdir("migrations").catch(() => [])).filter((file) => file.endsWith(".sql")).sort();
+    for (const file of files.filter((name) => !done.has(name))) {
+      await client.query("begin");
+      try {
+        await client.query(await readFile(`migrations/${file}`, "utf8"));
+        await client.query("insert into schema_migrations (name) values ($1)", [file]);
+        await client.query("commit");
+      } catch (error) {
+        await client.query("rollback");
+        throw error;
+      }
+    }
+  } finally {
+    await client.query("select pg_advisory_unlock($1)", [7272741]).catch(() => undefined);
+    client.release();
+  }
 }
 
 async function startLocal(): Promise<PGlite> {

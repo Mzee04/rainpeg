@@ -1,18 +1,20 @@
 import "server-only";
 
 import { sql, withWriteLock, type Sql } from "@/lib/db";
-import { CoverError, cancelCover, createCover, normalizePaymentHash, observe, parseCoverInput, payout, refund, refreshHold, shareCover, toPublic, verifyReceipt } from "@/lib/cover";
+import { CoverError, cancelCover, createCover, dispatchPayout, markWeatherUnavailable, normalizePaymentHash, observe, parseCoverInput, reconcilePayout, refund, refreshHold, settleForPayout, shareCover, toPublic, verifyReceipt } from "@/lib/cover";
 import { demoSettlementAllowed, liveCoversEnabled, tokensMatch } from "@/lib/cover-auth";
-import { formatShannonCkb, FiberError } from "@/lib/fiber/codec";
+import { formatShannonCkb, FiberError, toHex } from "@/lib/fiber/codec";
 import { LiveEngine, SandboxEngine, type FiberEngine } from "@/lib/fiber/engine";
 import { fiberRpcCall } from "@/lib/fiber/live";
-import { assertPublicFiberRpcUrl, publicRpcLabel, rpcSettingsEnabled } from "@/lib/fiber/rpc-url";
-import { initialSandboxState, SandboxNode, sandboxNodeInfo, type SandboxState } from "@/lib/fiber/sandbox";
+import { assertPublicFiberRpcUrl } from "@/lib/fiber/rpc-url";
+import { SPONSOR_FLOOR_CKB, SPONSOR_TARGET_CKB, initialSandboxState, replenishSponsor, SandboxNode, sandboxNodeInfo, type SandboxState } from "@/lib/fiber/sandbox";
 import { LIVE_MODE_LABEL, SANDBOX_MODE_LABEL } from "@/lib/identity";
-import type { ChannelView, FiberNodeSummary, FiberStatus, PoolView, PublicShift, Verification } from "@/lib/types";
-import { buildDemoReading, fetchOpenMeteo } from "@/lib/weather";
+import { cityById } from "@/lib/catalog";
+import { GLOBAL_OPEN_CAP, SESSION_OPEN_CAP, SWEEP_MS, assertJsonContentType, isOpenCover, zoneKey } from "@/lib/policy";
+import type { ChannelView, FiberNodeSummary, FiberStatus, PoolView, PublicShift, RpcLog, ShiftRecord, Verification } from "@/lib/types";
+import { WeatherUnavailable, buildDemoReading, fetchOpenMeteo } from "@/lib/weather";
 import {
-  countShifts,
+  consumeRateLimit,
   insertLogs,
   insertShift,
   listShifts,
@@ -32,27 +34,22 @@ type ProbeHit = {
   error: string | null;
   info: Record<string, unknown> | null;
   url: string | null;
-  source: "none" | "env" | "settings";
+  source: "none" | "env";
 };
 
 const probeCache = globalThis as { rainpegProbe?: ProbeHit };
-const buckets = new Map<string, { n: number; reset: number }>();
+const sweepGate = globalThis as { rainpegSweep?: Promise<void>; rainpegSweepAt?: number };
 
-function rateLimit(scope: string, visitor: string, limit: number, windowMs: number) {
-  const now = Date.now();
-  const key = `${scope}:${visitor}`;
-  if (buckets.size > 4000) {
-    for (const [name, entry] of buckets) {
-      if (now > entry.reset) buckets.delete(name);
+async function limit(query: Sql, scope: string, visitor: string, perVisitor: number, globalCap: number) {
+  try {
+    await consumeRateLimit(query, `${scope}:${visitor}`, perVisitor, 60_000);
+    await consumeRateLimit(query, `${scope}:global`, globalCap, 60_000);
+  } catch (error) {
+    if (error instanceof Error && error.name === "RateLimitError") {
+      throw new CoverError(error.message, 429);
     }
+    throw error;
   }
-  const bucket = buckets.get(key);
-  if (!bucket || now > bucket.reset) {
-    buckets.set(key, { n: 1, reset: now + windowMs });
-    return;
-  }
-  bucket.n += 1;
-  if (bucket.n > limit) throw new CoverError("Too many requests. Wait a moment and try again.", 429);
 }
 
 async function resolveMode(): Promise<ProbeHit> {
@@ -115,8 +112,23 @@ async function openEngine(query: Sql, mode: "sandbox" | "live" | "active") {
     return { engine: new LiveEngine(probe.url) as FiberEngine, sandbox: null as SandboxNode | null, version: null as number | null };
   }
   const loaded = await loadSandbox(query);
+  const top = replenishSponsor(loaded.state);
   const sandbox = new SandboxNode(loaded.state);
-  return { engine: new SandboxEngine(sandbox) as FiberEngine, sandbox, version: loaded.version };
+  const engine = new SandboxEngine(sandbox) as FiberEngine;
+  if (top.replenished) {
+    engine.calls.push({
+      at: new Date().toISOString(),
+      method: "sponsor_replenish",
+      mode: "sandbox",
+      modeLabel: SANDBOX_MODE_LABEL,
+      latencyMs: 0,
+      ok: true,
+      params: { fromCkb: top.fromCkb, toCkb: top.toCkb },
+      result: { message: `Sponsor replenished the sandbox pool from ${top.fromCkb} CKB to ${top.toCkb} CKB.` },
+      error: null,
+    });
+  }
+  return { engine, sandbox, version: loaded.version };
 }
 
 async function persistEngine(
@@ -135,16 +147,50 @@ export async function createShift(
   sessionId: string,
   visitor: string,
 ): Promise<{ shift: PublicShift; actionToken: string }> {
-  rateLimit("create", visitor, 20, 60_000);
   const input = parseCoverInput(body);
+  const deploymentLive = (await resolveMode()).ok && liveCoversEnabled();
+  let rainAlreadyAbove = false;
+  let openNote: string | null = null;
+  const place = input.cityId === "custom" ? null : cityById(input.cityId);
+  const latitude = input.latitude ?? place?.latitude;
+  const longitude = input.longitude ?? place?.longitude;
+  try {
+    if (latitude == null || longitude == null) throw new CoverError("Pick a city or a custom pin.");
+    const preview = await fetchOpenMeteo({
+      latitude,
+      longitude,
+      city: place?.name ?? input.cityName ?? input.cityId,
+      thresholdMmHr: input.thresholdMmHr,
+    });
+    if (preview.breached) {
+      if (deploymentLive) {
+        throw new CoverError("Live modelled rainfall is already above this threshold, so a new cover cannot open.", 409);
+      }
+      rainAlreadyAbove = true;
+      openNote = "Modelled current rainfall is already above this threshold. This sandbox cover stays open and is labeled as a demo.";
+    }
+  } catch (error) {
+    if (error instanceof CoverError) throw error;
+    if (deploymentLive) {
+      throw new CoverError(error instanceof Error ? error.message : "Weather provider unavailable", 503);
+    }
+  }
   return withWriteLock(async (query) => {
+    await limit(query, "create", visitor, 20, 200);
     await pruneShifts(query);
-    if ((await countShifts(query)) >= 120) {
+    await expireCovers(query, sessionId);
+    const open = (await listShifts(query)).filter((shift) => isOpenCover(shift));
+    if (open.filter((shift) => shift.sessionId === sessionId).length >= SESSION_OPEN_CAP) {
+      throw new CoverError("You already have 5 open covers. End or cancel one first.", 429);
+    }
+    if (open.length >= GLOBAL_OPEN_CAP) {
       throw new CoverError("The demo pool is full of open covers. End or cancel one first.", 429);
     }
     const opened = await openEngine(query, "active");
     const shift = await createCover(opened.engine, input);
     shift.sessionId = sessionId;
+    shift.rainAlreadyAbove = rainAlreadyAbove;
+    shift.openNote = openNote;
     await insertShift(query, shift);
     await persistEngine(query, opened, sessionId);
     return { shift: toPublic(shift), actionToken: shift.actionToken };
@@ -152,6 +198,7 @@ export async function createShift(
 }
 
 export async function getShifts(sessionId: string): Promise<PublicShift[]> {
+  await runCoverSweep();
   const shifts = await listShifts(sql, sessionId);
   return shifts.map(toPublic);
 }
@@ -168,15 +215,38 @@ export async function actOnShift(
   const preview = await shiftById(sql, id, sessionId);
   if (!preview) throw new CoverError("Cover not found.", 404);
   assertCoverControl(preview, token);
-  if (name !== "live" && name !== "storm" && name !== "dry" && name !== "cancel" && name !== "refresh") {
+  if (name !== "live" && name !== "storm" && name !== "dry" && name !== "cancel" && name !== "refresh" && name !== "reconcile") {
     throw new CoverError("Unknown action.");
   }
   const deploymentLive = (await resolveMode()).ok && liveCoversEnabled();
   if ((name === "storm" || name === "dry") && !demoSettlementAllowed(preview.fiberMode, deploymentLive)) {
     throw new CoverError("Judge demo settlement is only available in Judge Sandbox mode.", 403);
   }
+  if (preview.status === "payout_pending") {
+    if (name === "cancel" || name === "dry") {
+      throw new CoverError("The hold is already settled. Reconcile the outgoing payout instead.", 409);
+    }
+    return finishPayout(id, token, sessionId, visitor);
+  }
+  if (name === "reconcile") return finishPayout(id, token, sessionId, visitor);
+  if (name === "storm") {
+    return payCover(
+      id,
+      token,
+      sessionId,
+      buildDemoReading({
+        kind: "storm",
+        paymentHash: preview.paymentHash,
+        thresholdMmHr: preview.thresholdMmHr,
+        city: preview.cityName,
+        latitude: preview.latitude,
+        longitude: preview.longitude,
+        observedAt: new Date().toISOString(),
+      }),
+    );
+  }
   if (name === "live") {
-    rateLimit("live", visitor, 30, 60_000);
+    await withWriteLock(async (query) => limit(query, "live", visitor, 30, 300));
     let reading;
     try {
       reading = await fetchOpenMeteo({
@@ -186,20 +256,20 @@ export async function actOnShift(
         thresholdMmHr: preview.thresholdMmHr,
       });
     } catch (error) {
+      if (error instanceof WeatherUnavailable) {
+        return mutate(id, token, sessionId, async (_engine, shift) => markWeatherUnavailable(shift, error.message));
+      }
       throw new CoverError(error instanceof Error ? error.message : "Open-Meteo request failed", 502);
     }
-    return mutate(id, token, sessionId, async (engine, shift) => {
-      const current = await refreshHold(engine, shift);
-      if (current.status === "locked" && reading.breached) return payout(engine, current, reading);
-      return observe(engine, current, reading);
-    });
+    if (reading.breached) return payCover(id, token, sessionId, reading);
+    return mutate(id, token, sessionId, async (engine, shift) => observe(engine, shift, reading));
   }
   return mutate(id, token, sessionId, async (engine, shift) => {
     if (name === "refresh") return refreshHold(engine, shift);
     const current = shift.status === "awaiting_payment" ? await refreshHold(engine, shift) : shift;
     if (name === "cancel") return cancelCover(engine, current);
     const demo = buildDemoReading({
-      kind: name === "storm" ? "storm" : "dry",
+      kind: "dry",
       paymentHash: current.paymentHash,
       thresholdMmHr: current.thresholdMmHr,
       city: current.cityName,
@@ -207,43 +277,41 @@ export async function actOnShift(
       longitude: current.longitude,
       observedAt: new Date().toISOString(),
     });
-    if (name === "storm") return payout(engine, current, demo);
     return refund(engine, current, demo);
   });
 }
 
 export async function poolSnapshot(sessionId: string): Promise<PoolView> {
-  return withWriteLock(async (query) => {
-    const opened = await openEngine(query, "active");
-    const listed = await opened.engine.request("list_channels", {});
-    await persistEngine(query, opened, sessionId);
-    const all = await listShifts(query);
-    const shifts = all.filter((shift) => shift.sessionId === sessionId).map((shift) => shareCover(shift, sessionId));
-    const shared = all.map((shift) => shareCover(shift, sessionId));
-    return {
-      mode: opened.engine.mode,
-      modeLabel: opened.engine.modeLabel,
-      channels: channelsFrom(listed),
-      activeCovers: shared.filter((shift) => shift.status === "locked" || shift.status === "awaiting_payment").length,
-      payoutsFired: shared.filter((shift) => shift.status === "paid").length,
-      payoutCkb: shared.filter((shift) => shift.status === "paid").reduce((sum, shift) => sum + shift.payoutCkb, 0),
-      refunds: shared.filter((shift) => shift.status === "refunded").length,
-      cancelled: shared.filter((shift) => shift.status === "cancelled").length,
-      shifts,
-    };
-  });
+  const probe = await resolveMode();
+  const mode = probe.ok && liveCoversEnabled() ? "live" : "sandbox";
+  const state = await readSandboxState();
+  const all = await listShifts(sql);
+  const shifts = all.filter((shift) => shift.sessionId === sessionId).map((shift) => shareCover(shift, sessionId));
+  const open = all.filter((shift) => isOpenCover(shift));
+  return {
+    mode,
+    modeLabel: mode === "live" ? LIVE_MODE_LABEL : SANDBOX_MODE_LABEL,
+    channels: channelsFromState(state),
+    activeCovers: open.length,
+    payoutsFired: all.filter((shift) => shift.status === "paid").length,
+    payoutCkb: all.filter((shift) => shift.status === "paid").reduce((sum, shift) => sum + shift.payoutCkb, 0),
+    refunds: all.filter((shift) => shift.status === "refunded").length,
+    cancelled: all.filter((shift) => shift.status === "cancelled").length,
+    reservedCkb: open.reduce((sum, shift) => sum + shift.payoutCkb, 0),
+    sponsorFloorCkb: SPONSOR_FLOOR_CKB,
+    sponsorTargetCkb: SPONSOR_TARGET_CKB,
+    shifts,
+  };
 }
 
-export async function verifyHash(raw: string): Promise<Verification> {
+export async function verifyHash(raw: string, viewerSession?: string): Promise<Verification & { trace: RpcLog[] }> {
   const hash = normalizePaymentHash(raw);
-  return withWriteLock(async (query) => {
-    const shift = await shiftByHash(query, hash);
-    if (!shift) throw new CoverError("No receipt for that payment hash.", 404);
-    const opened = await openEngine(query, shift.fiberMode);
-    const verification = await verifyReceipt(opened.engine, shift);
-    await persistEngine(query, opened, shift.sessionId || "verify");
-    return verification;
-  });
+  const shift = await shiftByHash(sql, hash);
+  if (!shift) throw new CoverError("No receipt for that payment hash.", 404);
+  const engine = await readEngine(shift.fiberMode);
+  const verification = await verifyReceipt(engine, shift);
+  void viewerSession;
+  return { ...verification, trace: engine.calls };
 }
 
 export async function inspectorCalls(sessionId: string) {
@@ -260,22 +328,11 @@ export async function fiberStatus(): Promise<FiberStatus> {
   return {
     mode,
     modeLabel: mode === "live" ? LIVE_MODE_LABEL : SANDBOX_MODE_LABEL,
-    source: probe.source,
-    settingsUrl: null,
-    rpcLabel: probe.source === "settings" && probe.url ? publicRpcLabel(probe.url) : null,
+    source: probe.source === "env" ? "env" : "none",
     envConfigured,
-    rpcSettingsEnabled: rpcSettingsEnabled(),
     probeError: probe.error,
     node,
   };
-}
-
-export async function saveRpcUrl(visitor: string): Promise<FiberStatus> {
-  rateLimit("settings", visitor, 10, 60_000);
-  throw new CoverError(
-    "The Fiber RPC URL is read from FIBER_RPC_URL on the server. RainPeg does not store a shared address.",
-    403,
-  );
 }
 
 export async function testRpcConnection(visitor: string): Promise<{
@@ -284,7 +341,7 @@ export async function testRpcConnection(visitor: string): Promise<{
   modeLabel: string;
   node: FiberNodeSummary | null;
 }> {
-  rateLimit("settings", visitor, 10, 60_000);
+  await withWriteLock(async (query) => limit(query, "settings", visitor, 10, 100));
   probeCache.rainpegProbe = undefined;
   const status = await fiberStatus();
   return {
@@ -302,6 +359,9 @@ export function errorResponse(error: unknown): Response {
   if (error instanceof CoverError) {
     return Response.json({ error: error.message }, { status: error.status });
   }
+  if (error instanceof Error && error.name === "ContentTypeError") {
+    return Response.json({ error: error.message }, { status: 415 });
+  }
   if (error instanceof FiberError) {
     return Response.json({ error: error.message }, { status: 400 });
   }
@@ -310,6 +370,7 @@ export function errorResponse(error: unknown): Response {
 }
 
 export async function readJson(request: Request): Promise<unknown> {
+  assertJsonContentType(request.headers.get("content-type"));
   const text = await request.text();
   if (text.length > 20_000) throw new CoverError("Request body is too large.");
   if (!text) return {};
@@ -321,7 +382,7 @@ export async function readJson(request: Request): Promise<unknown> {
 }
 
 function assertCoverControl(shift: { actionToken?: string; fiberMode: string }, token: unknown) {
-  if (!tokensMatch(shift.actionToken, token)) {
+  if (typeof token === "string" && token !== "" && !tokensMatch(shift.actionToken, token)) {
     throw new CoverError("This browser does not hold the key for that cover.", 403);
   }
   if (shift.fiberMode === "live" && !liveCoversEnabled()) {
@@ -368,6 +429,208 @@ function summarizeNode(info: unknown): FiberNodeSummary | null {
     pubkey: node.pubkey,
     channelCount: typeof node.channel_count === "string" ? node.channel_count : null,
   };
+}
+
+async function readEngine(mode: ShiftRecord["fiberMode"]): Promise<FiberEngine> {
+  const probe = await resolveMode();
+  if (mode === "live" && probe.ok && probe.url && liveCoversEnabled()) return new LiveEngine(probe.url);
+  return new SandboxEngine(new SandboxNode((await readSandboxState())));
+}
+
+async function payCover(
+  id: string,
+  token: unknown,
+  sessionId: string,
+  reading: Parameters<typeof settleForPayout>[2],
+): Promise<PublicShift> {
+  const pending = await withWriteLock(async (query) => {
+    const shift = await shiftById(query, id, sessionId);
+    if (!shift) throw new CoverError("Cover not found.", 404);
+    assertCoverControl(shift, token);
+    const opened = await openEngine(query, shift.fiberMode);
+    const current = shift.status === "awaiting_payment" ? await refreshHold(opened.engine, shift) : shift;
+    const next = await settleForPayout(opened.engine, current, reading);
+    next.sessionId = shift.sessionId;
+    await updateShift(query, next);
+    await persistEngine(query, opened, sessionId);
+    return next;
+  });
+  return finishFromPending(pending, token, sessionId);
+}
+
+async function finishPayout(id: string, token: unknown, sessionId: string, visitor: string): Promise<PublicShift> {
+  void visitor;
+  const pending = await shiftById(sql, id, sessionId);
+  if (!pending) throw new CoverError("Cover not found.", 404);
+  assertCoverControl(pending, token);
+  return finishFromPending(pending, token, sessionId);
+}
+
+async function finishFromPending(pending: ShiftRecord, token: unknown, sessionId: string): Promise<PublicShift> {
+  return withWriteLock(async (query) => {
+    const shift = (await shiftById(query, pending.id, sessionId)) ?? pending;
+    assertCoverControl(shift, token);
+    const opened = await openEngine(query, shift.fiberMode);
+    const done = shift.status === "paid" ? shift : await dispatchPayout(opened.engine, shift);
+    done.sessionId = shift.sessionId;
+    await updateShift(query, done);
+    await persistEngine(query, opened, sessionId);
+    return toPublic(done);
+  });
+}
+
+async function expireCovers(query: Sql, sessionId: string): Promise<void> {
+  const now = new Date();
+  for (const shift of await listShifts(query)) {
+    if (Date.parse(shift.endsAt) > now.getTime()) continue;
+    if (shift.status !== "locked" && shift.status !== "awaiting_payment") continue;
+    try {
+      const opened = await openEngine(query, shift.fiberMode);
+      const next =
+        shift.status === "awaiting_payment"
+          ? await cancelCover(opened.engine, shift, now)
+          : await refund(
+              opened.engine,
+              shift,
+              buildDemoReading({
+                kind: "dry",
+                paymentHash: shift.paymentHash,
+                thresholdMmHr: shift.thresholdMmHr,
+                city: shift.cityName,
+                latitude: shift.latitude,
+                longitude: shift.longitude,
+                observedAt: shift.endsAt,
+              }),
+              now,
+              true,
+            );
+      next.sessionId = shift.sessionId;
+      await updateShift(query, next);
+      await persistEngine(query, opened, sessionId);
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : "cover expiry failed");
+    }
+  }
+}
+
+export async function runCoverSweep(): Promise<void> {
+  if (sweepGate.rainpegSweep) return sweepGate.rainpegSweep;
+  if (sweepGate.rainpegSweepAt && Date.now() - sweepGate.rainpegSweepAt < SWEEP_MS) return;
+  const job = sweepBody().finally(() => {
+    sweepGate.rainpegSweep = undefined;
+    sweepGate.rainpegSweepAt = Date.now();
+  });
+  sweepGate.rainpegSweep = job;
+  return job;
+}
+
+async function sweepBody(): Promise<void> {
+  await withWriteLock(async (query) => {
+    await expireCovers(query, "monitor");
+    const active = (await listShifts(query)).filter(
+      (shift) => shift.status === "locked" && Date.parse(shift.endsAt) > Date.now(),
+    );
+    const groups = new Map<string, ShiftRecord[]>();
+    for (const shift of active) {
+      const key = zoneKey(shift.latitude, shift.longitude);
+      groups.set(key, [...(groups.get(key) ?? []), shift]);
+    }
+    const nextCheckAt = new Date(Date.now() + SWEEP_MS).toISOString();
+    for (const group of groups.values()) {
+      const sample = group[0];
+      if (!sample) continue;
+      try {
+        const reading = await fetchOpenMeteo({
+          latitude: sample.latitude,
+          longitude: sample.longitude,
+          city: sample.cityName,
+          thresholdMmHr: sample.thresholdMmHr,
+        });
+        for (const shift of group) {
+          try {
+            const opened = await openEngine(query, shift.fiberMode);
+            const breached = reading.rainfallMmHr >= shift.thresholdMmHr;
+            const tuned = { ...reading, thresholdMmHr: shift.thresholdMmHr, breached };
+            const checked = breached
+              ? await settleForPayout(opened.engine, shift, tuned)
+              : await observe(opened.engine, shift, tuned);
+            checked.sessionId = shift.sessionId;
+            checked.nextCheckAt = nextCheckAt;
+            await updateShift(query, checked);
+            await persistEngine(query, opened, shift.sessionId || "monitor");
+            if (checked.status === "payout_pending") {
+              const again = await openEngine(query, shift.fiberMode);
+              const done = await dispatchPayout(again.engine, checked);
+              done.sessionId = shift.sessionId;
+              done.nextCheckAt = nextCheckAt;
+              await updateShift(query, done);
+              await persistEngine(query, again, shift.sessionId || "monitor");
+            }
+          } catch (error) {
+            if (!(error instanceof CoverError)) throw error;
+            const missed = await markWeatherUnavailable(shift, error.message);
+            missed.nextCheckAt = nextCheckAt;
+            missed.sessionId = shift.sessionId;
+            await updateShift(query, missed);
+          }
+        }
+      } catch (error) {
+        if (!(error instanceof WeatherUnavailable)) throw error;
+        for (const shift of group) {
+          const missed = await markWeatherUnavailable(shift, error.message);
+          missed.nextCheckAt = nextCheckAt;
+          missed.sessionId = shift.sessionId;
+          await updateShift(query, missed);
+        }
+      }
+    }
+  });
+}
+
+export async function ensureSampleReceipt(sessionId: string): Promise<PublicShift> {
+  const existing = await shiftById(sql, "rp_sample");
+  if (existing) return toPublic(existing);
+  return withWriteLock(async (query) => {
+    const again = await shiftById(query, "rp_sample");
+    if (again) return toPublic(again);
+    const opened = await openEngine(query, "sandbox");
+    const now = new Date();
+    const shift = await createCover(opened.engine, { roleId: "rider", cityId: "lagos", thresholdMmHr: 2, stakeCkb: 25 }, now);
+    shift.id = "rp_sample";
+    shift.sessionId = sessionId;
+    const reading = buildDemoReading({
+      kind: "storm",
+      paymentHash: shift.paymentHash,
+      thresholdMmHr: shift.thresholdMmHr,
+      city: shift.cityName,
+      latitude: shift.latitude,
+      longitude: shift.longitude,
+      observedAt: now.toISOString(),
+    });
+    const pending = await settleForPayout(opened.engine, shift, reading, now);
+    const paid = await dispatchPayout(opened.engine, pending, now);
+    paid.id = "rp_sample";
+    paid.sessionId = sessionId;
+    await insertShift(query, paid);
+    await persistEngine(query, opened, sessionId);
+    return toPublic(paid);
+  });
+}
+
+function channelsFromState(state: SandboxState): ChannelView[] {
+  const channel = state.channel;
+  const amount = (value: string) => formatShannonCkb(toHex(BigInt(value)));
+  return [
+    {
+      channelId: channel.channelId,
+      state: "ChannelReady",
+      peerPubkey: channel.peerPubkey,
+      localCkb: amount(channel.local),
+      remoteCkb: amount(channel.remote),
+      heldCkb: amount(channel.received),
+      offeredCkb: amount(channel.offered),
+    },
+  ];
 }
 
 function channelsFrom(result: unknown): ChannelView[] {

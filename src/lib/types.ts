@@ -2,7 +2,9 @@ import type { RoleId } from "@/lib/catalog";
 
 export type FiberMode = "sandbox" | "live";
 
-export type ShiftStatus = "awaiting_payment" | "locked" | "paid" | "refunded" | "cancelled";
+export type ShiftStatus = "awaiting_payment" | "locked" | "payout_pending" | "paid" | "refunded" | "cancelled";
+
+export type WeatherStatus = "ok" | "unavailable" | null;
 
 export type OracleSource = "open-meteo" | "judge-demo";
 
@@ -40,6 +42,16 @@ export type ShiftRecord = {
   observedAt: string | null;
   weatherCode: number | null;
   hourlyMm: number[];
+  hourlyTimes: string[];
+  hourlyPast: boolean[];
+  openNote: string | null;
+  rainAlreadyAbove: boolean;
+  weatherStatus: WeatherStatus;
+  weatherError: string | null;
+  lastCheckedAt: string | null;
+  nextCheckAt: string | null;
+  payoutState: string | null;
+  payoutError: string | null;
   liveRainfallMmHr: number | null;
   liveObservedAt: string | null;
   liveOracleHash: string | null;
@@ -85,11 +97,8 @@ export type FiberNodeSummary = {
 export type FiberStatus = {
   mode: FiberMode;
   modeLabel: string;
-  source: "none" | "env" | "settings";
-  settingsUrl: string | null;
-  rpcLabel: string | null;
+  source: "none" | "env";
   envConfigured: boolean;
-  rpcSettingsEnabled: boolean;
   probeError: string | null;
   node: FiberNodeSummary | null;
 };
@@ -113,6 +122,9 @@ export type PoolView = {
   payoutCkb: number;
   refunds: number;
   cancelled: number;
+  reservedCkb: number;
+  sponsorFloorCkb: number;
+  sponsorTargetCkb: number;
   shifts: PublicShift[];
 };
 
@@ -144,4 +156,15 @@ export type Verification = {
   liveOracleHash: string | null;
   liveOracleMatches: boolean | null;
   latencyMs: number | null;
+  incomingPaid: boolean;
+  outgoingStatus: string | null;
+  outgoingConfirmed: boolean | null;
+  outgoingAmountCkb: number | null;
+  outgoingRecipient: string | null;
+  windowOk: boolean | null;
+  triggerSource: "Live Open-Meteo" | "Judge Demo Override" | null;
+  preimageWithheld: boolean;
+  latitude: number | null;
+  longitude: number | null;
+  payoutError: string | null;
 };

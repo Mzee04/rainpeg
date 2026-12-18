@@ -15,6 +15,7 @@ export function formatCountdown(endsAt: string, now: number): string {
 }
 
 export function formatShiftClock(status: string, endsAt: string, now: number): string {
+  if (status === "payout_pending") return "Payout pending";
   if (status === "paid" || status === "refunded" || status === "cancelled") return "Ended";
   return formatCountdown(endsAt, now);
 }

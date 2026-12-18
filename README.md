@@ -8,7 +8,7 @@ RainPeg lets outdoor delivery riders, market vendors, and event-goers lock a tin
 
 **5-second pitch:** "Lock a tiny Fiber hold before your outdoor shift. If rain hits above your threshold, RainPeg pays your rebate in seconds — no claims, no paperwork, no bank fees."
 
-A parametric Rain Guarantee / micro-weather rebate pool, not regulated insurance.
+An experimental, sponsor-funded parametric weather rebate prototype (requires appropriate regulatory review before real-world deployment).
 
 ## Why this only works on Fiber
 
@@ -37,11 +37,11 @@ The rebate keysend carries the oracle hash in `custom_records` key `0x1` (a u16 
 - **Judge Sandbox · Simulated Fiber RPC** is the default whenever `node_info` cannot reach a node. It is a server-side state machine of the methods above: real SHA-256, the real hold lifecycle (`Open` → `Received` → `Paid` / `Cancelled`), and channel balance updates. Invoice signatures are `null` because this process does not hold a node key. Sandbox pubkeys are stable stand-ins, not secp256k1 points you should fund. The sandbox `chain_hash` is not CKB Pudge genesis.
 - **Live Fiber Testnet RPC** turns on only when the operator sets both `FIBER_RPC_URL` and `RAINPEG_ALLOW_LIVE_COVERS=1`, and `node_info` answers. Without that pair the header stays on the Judge Sandbox, even if a node URL is present. The Fiber address is that env var only. RainPeg does not store a visitor-supplied URL. A live hold stays `Open` until some other Fiber wallet pays the invoice. RainPeg will not pretend that payment happened, and it will not settle a live cover inside the sandbox. Judge demo storm and dry settlement return 403 while live mode is on.
 
-On a live node the settle and the keysend are two RPC calls, not one transaction. The sandbox applies both before it saves state, so a failed keysend does not leave a half-updated demo channel.
+On a live node the settle and the keysend are two RPC calls, not one transaction. RainPeg first settles the hold, saves the cover as `payout_pending` with the outgoing payment hash, and only then sends the keysend. The cover becomes `paid` only after `get_payment` reports `Success`. A failed or in-flight keysend stays `payout_pending` and can be reconciled without settling the hold again.
 
 ## Weather oracle
 
-Current rainfall comes from the keyless Open-Meteo forecast API:
+Modelled current rainfall comes from the keyless Open-Meteo forecast API. These are model readings, not rain-gauge readings:
 
 `https://api.open-meteo.com/v1/forecast?latitude=…&longitude=…&current=rain,precipitation,weather_code&hourly=rain,precipitation`
 
@@ -83,7 +83,9 @@ These are verified on-chain CKB Pudge testnet transactions, plus the Fiber payme
 
 - Faucet funding, 10,000 CKB each to the pool and rider nodes: https://pudge.explorer.nervos.org/transaction/0xc8587a3a63e5ee7cd913b5886daab97446e2bdaa2d0b5c4822121839f4fedd14
 - 5,000 CKB Fiber channel funding (`ChannelReady`): https://pudge.explorer.nervos.org/transaction/0x8bfecc7113a6b2174fb7f8b198031e1fffb657206f087e925b1d5296912fb574
-- 20 CKB SHA-256 hold invoice `0x5e19abcb167ecc6f47ff670463d8877cf157948cd1f0a2dd020061f424425a9a`, locked then settled, then a 200 CKB Fiber keysend storm payout `0x4bb2b5c2ca7d9c52040f1452cfb5f2b027cbc967dc96402b80fa93032b56727f`.
+- Two live fnn v0.10.1 nodes, `rainpeg-pool-testnet` and `rainpeg-rider-testnet`, channel `0xba7a14b955cf148681145b772e32cf0843356265244f722e10088f8ab8c9f346` (`ChannelReady`).
+- 25 CKB SHA-256 hold invoice (`0x9502f900` shannons, `Received` then `Paid`) `0xfcd251a0b87debe74eb3737536c572830d710c843f6764c2977e38cd466d89a7`, then a 200 CKB Fiber keysend (`0x4a817c800` shannons, `Success`, fee 0) `0x0171453ec4beb461818f76d7d3ac317b63498a97ba21f3598d50a4d25182f033`.
+- Verified local balances: pool 4,220 → 4,245 → 4,045 CKB (−175 CKB net). Rider 680 → 655 → 855 CKB (+175 CKB net).
 
 `docs/e2e-run-trace.json` and `docs/e2e-run-trace.md` are the output of `npm run e2e` against live Open-Meteo plus the Fiber engine.
 

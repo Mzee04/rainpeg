@@ -18,6 +18,7 @@ import { RIDER_PUBKEY } from "@/lib/fiber/sandbox";
 import { LIVE_MODE_LABEL, SANDBOX_MODE_LABEL } from "@/lib/identity";
 import { newActionToken } from "@/lib/cover-auth";
 import { payoutCkb } from "@/lib/money";
+import { observationProblem } from "@/lib/policy";
 import type { PublicShift, ShiftRecord, Verification } from "@/lib/types";
 import { crossesThreshold, type WeatherReading } from "@/lib/weather";
 
@@ -52,6 +53,8 @@ type PaymentResult = {
   payment_hash: string;
   payment_preimage: string | null;
   status: string;
+  amount?: string | null;
+  recipient?: string | null;
 };
 
 export function parseCoverInput(body: unknown): CoverInput {
@@ -93,6 +96,24 @@ export function parseCoverInput(body: unknown): CoverInput {
     thresholdMmHr: threshold,
     stakeCkb: stake,
     rebatePubkey: optionalPubkey(value.rebatePubkey),
+  };
+}
+
+export function hydrateShift(raw: ShiftRecord): ShiftRecord {
+  return {
+    ...raw,
+    hourlyMm: raw.hourlyMm ?? [],
+    liveHourlyMm: raw.liveHourlyMm ?? [],
+    hourlyTimes: raw.hourlyTimes ?? [],
+    hourlyPast: raw.hourlyPast ?? [],
+    openNote: raw.openNote ?? null,
+    rainAlreadyAbove: raw.rainAlreadyAbove ?? false,
+    weatherStatus: raw.weatherStatus ?? null,
+    weatherError: raw.weatherError ?? null,
+    lastCheckedAt: raw.lastCheckedAt ?? null,
+    nextCheckAt: raw.nextCheckAt ?? null,
+    payoutState: raw.payoutState ?? null,
+    payoutError: raw.payoutError ?? null,
   };
 }
 
@@ -198,6 +219,16 @@ export async function createCover(
     observedAt: null,
     weatherCode: null,
     hourlyMm: [],
+    hourlyTimes: [],
+    hourlyPast: [],
+    openNote: null,
+    rainAlreadyAbove: false,
+    weatherStatus: null,
+    weatherError: null,
+    lastCheckedAt: null,
+    nextCheckAt: null,
+    payoutState: null,
+    payoutError: null,
     liveRainfallMmHr: null,
     liveObservedAt: null,
     liveOracleHash: null,
@@ -224,9 +255,34 @@ export async function refreshHold(engine: FiberEngine, shift: ShiftRecord): Prom
   return { ...shift, invoiceStatus };
 }
 
-export async function observe(engine: FiberEngine, shift: ShiftRecord, reading: WeatherReading): Promise<ShiftRecord> {
+export function assertWeatherWindow(shift: ShiftRecord, reading: WeatherReading, now: Date): void {
+  const problem = observationProblem(shift, reading.observedAt, now);
+  if (problem) throw new CoverError(problem, 409);
+}
+
+export async function observe(
+  engine: FiberEngine,
+  shift: ShiftRecord,
+  reading: WeatherReading,
+  now = new Date(),
+): Promise<ShiftRecord> {
   assertOpen(shift);
-  return applyReading(shift, reading);
+  assertWeatherWindow(shift, reading, now);
+  return {
+    ...applyReading(shift, reading),
+    weatherStatus: "ok",
+    weatherError: null,
+    lastCheckedAt: now.toISOString(),
+  };
+}
+
+export async function markWeatherUnavailable(shift: ShiftRecord, message: string, now = new Date()): Promise<ShiftRecord> {
+  return {
+    ...shift,
+    weatherStatus: "unavailable",
+    weatherError: message,
+    lastCheckedAt: now.toISOString(),
+  };
 }
 
 export async function payout(
@@ -235,6 +291,17 @@ export async function payout(
   reading: WeatherReading,
   now = new Date(),
 ): Promise<ShiftRecord> {
+  const pending = await settleForPayout(engine, shift, reading, now);
+  return dispatchPayout(engine, pending, now);
+}
+
+export async function settleForPayout(
+  engine: FiberEngine,
+  shift: ShiftRecord,
+  reading: WeatherReading,
+  now = new Date(),
+): Promise<ShiftRecord> {
+  if (shift.status === "payout_pending") return shift;
   if (shift.status !== "locked") {
     throw new CoverError(
       shift.status === "awaiting_payment"
@@ -243,6 +310,7 @@ export async function payout(
       409,
     );
   }
+  assertWeatherWindow(shift, reading, now);
   if (!crossesThreshold(reading.rainfallMmHr, shift.thresholdMmHr) || !reading.breached) {
     throw new CoverError("Rainfall is under the threshold, so the rebate stays unpaid.");
   }
@@ -251,30 +319,82 @@ export async function payout(
     payment_hash: shift.paymentHash,
     payment_preimage: shift.preimage,
   });
-  const payment = paymentResult(
-    await engine.request("send_payment", {
-      target_pubkey: shift.rebatePubkey,
-      amount: toHex(ckbToShannons(BigInt(shift.payoutCkb))),
-      keysend: true,
-      custom_records: { "0x1": reading.oracleHash },
-      timeout: "0x3c",
-    }),
-  );
   const fetched = invoiceResult(await engine.request("get_invoice", { payment_hash: shift.paymentHash }));
   if (fetched.status !== "Paid") {
     throw new CoverError("settle_invoice returned but the invoice is not Paid.");
   }
-  await engine.request("list_channels", {});
-  const latencyMs = Math.round((performance.now() - started) * 100) / 100;
+  const attempt = payoutAttempt(shift);
   return {
     ...applyReading(shift, reading),
-    status: "paid",
+    status: "payout_pending",
     invoiceStatus: "Paid",
-    payoutPaymentHash: payment.payment_hash,
-    payoutPreimage: payment.payment_preimage,
-    latencyMs,
-    settledAt: now.toISOString(),
+    payoutPaymentHash: attempt.hash,
+    payoutPreimage: attempt.preimage,
+    payoutState: "Pending",
+    payoutError: null,
+    weatherStatus: "ok",
+    latencyMs: Math.round((performance.now() - started) * 100) / 100,
+    lastCheckedAt: now.toISOString(),
   };
+}
+
+export async function dispatchPayout(engine: FiberEngine, shift: ShiftRecord, now = new Date()): Promise<ShiftRecord> {
+  if (shift.status === "paid") return shift;
+  if (shift.status !== "payout_pending") {
+    throw new CoverError("This cover is not waiting on an outgoing payout.", 409);
+  }
+  const started = performance.now();
+  if (shift.payoutPaymentHash) {
+    const existing = await lookupPayment(engine, shift.payoutPaymentHash);
+    if (existing?.status === "Success") return finishPaid(shift, existing, started, now);
+    if (existing && (existing.status === "Inflight" || existing.status === "Pending")) {
+      return { ...shift, payoutState: existing.status, payoutError: "Outgoing keysend is still in flight." };
+    }
+  }
+  const attempt = shift.payoutPaymentHash && shift.payoutPreimage && !shift.payoutError
+    ? { hash: shift.payoutPaymentHash, preimage: shift.payoutPreimage }
+    : payoutAttempt(shift);
+  const reserved = {
+    ...shift,
+    payoutPaymentHash: attempt.hash,
+    payoutPreimage: attempt.preimage,
+    payoutState: "Pending",
+    payoutError: null,
+  };
+  try {
+    const sent = paymentResult(
+      await engine.request("send_payment", {
+        target_pubkey: shift.rebatePubkey,
+        amount: toHex(ckbToShannons(BigInt(shift.payoutCkb))),
+        keysend: true,
+        payment_hash: attempt.hash,
+        payment_preimage: attempt.preimage,
+        custom_records: shift.oracleHash ? { "0x1": shift.oracleHash } : undefined,
+        timeout: "0x3c",
+      }),
+    );
+    const confirmed = (await lookupPayment(engine, sent.payment_hash)) ?? sent;
+    if (confirmed.status === "Success") return finishPaid(reserved, confirmed, started, now);
+    return {
+      ...reserved,
+      payoutState: confirmed.status,
+      payoutError:
+        confirmed.status === "Failed"
+          ? "Outgoing keysend failed. Reconcile to retry without settling the hold again."
+          : "Outgoing keysend is not confirmed yet.",
+    };
+  } catch (error) {
+    return {
+      ...reserved,
+      payoutState: "Failed",
+      payoutError: error instanceof Error ? error.message : "Outgoing keysend failed.",
+    };
+  }
+}
+
+export async function reconcilePayout(engine: FiberEngine, shift: ShiftRecord, now = new Date()): Promise<ShiftRecord> {
+  if (shift.status === "paid") return shift;
+  return dispatchPayout(engine, shift, now);
 }
 
 export async function refund(
@@ -282,8 +402,10 @@ export async function refund(
   shift: ShiftRecord,
   reading: WeatherReading,
   now = new Date(),
+  expiry = false,
 ): Promise<ShiftRecord> {
   assertOpen(shift);
+  if (!expiry) assertWeatherWindow(shift, reading, now);
   if (reading.breached) throw new CoverError("A dry-shift refund cannot carry a rainfall breach.");
   const started = performance.now();
   const cancelled = invoiceResult(await engine.request("cancel_invoice", { payment_hash: shift.paymentHash }));
@@ -297,6 +419,7 @@ export async function refund(
     invoiceStatus: "Cancelled",
     latencyMs: Math.round((performance.now() - started) * 100) / 100,
     settledAt: now.toISOString(),
+    weatherStatus: "ok",
   };
 }
 
@@ -317,6 +440,37 @@ export async function cancelCover(engine: FiberEngine, shift: ShiftRecord, now =
   };
 }
 
+function payoutAttempt(shift: ShiftRecord): { hash: string; preimage: string } {
+  if (shift.payoutPaymentHash && shift.payoutPreimage && !shift.payoutError) {
+    return { hash: shift.payoutPaymentHash, preimage: shift.payoutPreimage };
+  }
+  const preimage = randomPreimage();
+  return { hash: sha256OfHex(preimage), preimage };
+}
+
+async function lookupPayment(engine: FiberEngine, hash: string): Promise<PaymentResult | null> {
+  try {
+    return paymentResult(await engine.request("get_payment", { payment_hash: hash }));
+  } catch (error) {
+    if (error instanceof FiberError && /not found/i.test(error.message)) return null;
+    throw error;
+  }
+}
+
+function finishPaid(shift: ShiftRecord, payment: PaymentResult, started: number, now: Date): ShiftRecord {
+  return {
+    ...shift,
+    status: "paid",
+    invoiceStatus: "Paid",
+    payoutPaymentHash: payment.payment_hash,
+    payoutPreimage: payment.payment_preimage,
+    payoutState: "Success",
+    payoutError: null,
+    latencyMs: Math.round((performance.now() - started) * 100) / 100,
+    settledAt: now.toISOString(),
+  };
+}
+
 export async function verifyReceipt(engine: FiberEngine, shift: ShiftRecord): Promise<Verification> {
   const fetched = invoiceResult(await engine.request("get_invoice", { payment_hash: shift.paymentHash }));
   const paid = shift.status === "paid";
@@ -328,6 +482,19 @@ export async function verifyReceipt(engine: FiberEngine, shift: ShiftRecord): Pr
   const liveRecomputed = shift.liveOraclePayload ? sha256OfUtf8(shift.liveOraclePayload) : null;
   const liveOracleMatches =
     liveRecomputed && shift.liveOracleHash ? hashesEqual(liveRecomputed, shift.liveOracleHash) : null;
+  const outgoing = shift.payoutPaymentHash ? await lookupPayment(engine, shift.payoutPaymentHash) : null;
+  const outgoingShannons = outgoing?.amount == null ? null : BigInt(outgoing.amount);
+  const expected = ckbToShannons(BigInt(shift.payoutCkb));
+  const outgoingConfirmed =
+    shift.status === "paid" || shift.status === "payout_pending"
+      ? outgoing?.status === "Success" &&
+        outgoingShannons === expected &&
+        (outgoing.recipient == null || outgoing.recipient === shift.rebatePubkey)
+      : null;
+  const observed = shift.observedAt ? Date.parse(shift.observedAt) : NaN;
+  const windowOk = Number.isFinite(observed)
+    ? observed >= Date.parse(shift.startedAt) && observed <= Date.parse(shift.endsAt)
+    : null;
   return {
     found: true,
     paymentHash: shift.paymentHash,
@@ -347,7 +514,6 @@ export async function verifyReceipt(engine: FiberEngine, shift: ShiftRecord): Pr
     payoutCkb: shift.payoutCkb,
     stakeCkb: shift.stakeCkb,
     payoutPaymentHash: shift.payoutPaymentHash,
-    cityName: shift.cityName,
     roleName: shift.roleName,
     status: shift.status,
     fiberModeLabel: shift.fiberModeLabel,
@@ -356,6 +522,19 @@ export async function verifyReceipt(engine: FiberEngine, shift: ShiftRecord): Pr
     liveOracleHash: shift.liveOracleHash,
     liveOracleMatches,
     latencyMs: shift.latencyMs,
+    incomingPaid: fetched.status === "Paid" && preimageMatches === true,
+    outgoingStatus: outgoing?.status ?? shift.payoutState,
+    outgoingConfirmed,
+    outgoingAmountCkb: outgoingShannons == null ? null : Number(outgoingShannons / 100_000_000n),
+    outgoingRecipient: outgoing?.recipient ?? (shift.status === "paid" ? shift.rebatePubkey : null),
+    windowOk,
+    triggerSource:
+      shift.oracleSource === "open-meteo" ? "Live Open-Meteo" : shift.oracleSource === "judge-demo" ? "Judge Demo Override" : null,
+    preimageWithheld: shift.status === "refunded" || shift.status === "cancelled",
+    latitude: shift.cityId === "custom" ? Math.round(shift.latitude * 10) / 10 : shift.latitude,
+    longitude: shift.cityId === "custom" ? Math.round(shift.longitude * 10) / 10 : shift.longitude,
+    cityName: shift.cityId === "custom" ? "Custom pin" : shift.cityName,
+    payoutError: shift.payoutError,
   };
 }
 
@@ -386,6 +565,8 @@ function applyReading(shift: ShiftRecord, reading: WeatherReading): ShiftRecord 
     observedAt: reading.observedAt,
     weatherCode: reading.weatherCode,
     hourlyMm: reading.hourlyMm,
+    hourlyTimes: reading.hourlyTimes,
+    hourlyPast: reading.hourlyPast,
   };
   if (reading.source === "open-meteo") {
     next.liveRainfallMmHr = reading.rainfallMmHr;
@@ -476,9 +657,13 @@ function paymentResult(value: unknown): PaymentResult {
   if (!value || typeof value !== "object" || !("payment_hash" in value)) {
     throw new FiberError(-32000, "Fiber node returned an unexpected payment");
   }
-  const payment = value as PaymentResult;
+  const payment = value as PaymentResult & { amount?: unknown; target_pubkey?: unknown };
   if (typeof payment.payment_hash !== "string") {
     throw new FiberError(-32000, "Fiber node returned an unexpected payment");
   }
-  return payment;
+  return {
+    ...payment,
+    amount: typeof payment.amount === "string" ? payment.amount : null,
+    recipient: typeof payment.target_pubkey === "string" ? payment.target_pubkey : null,
+  };
 }

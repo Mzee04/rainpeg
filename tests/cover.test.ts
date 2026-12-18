@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { cancelCover, createCover, observe, payout, refund, toPublic, verifyReceipt } from "@/lib/cover";
+import { cancelCover, createCover, observe, payout, reconcilePayout, refund, toPublic, verifyReceipt } from "@/lib/cover";
 import { SandboxEngine } from "@/lib/fiber/engine";
 import { ckbToShannons, sha256OfHex } from "@/lib/fiber/codec";
 import { initialSandboxState, SandboxNode } from "@/lib/fiber/sandbox";
@@ -41,6 +41,7 @@ describe("cover settlement", () => {
         longitude: shift.longitude,
         observedAt: "2026-12-17T18:05:00.000Z",
       }),
+      new Date("2026-12-17T18:05:00.000Z"),
     );
     expect(performance.now() - started).toBeLessThan(2000);
     expect(paid.status).toBe("paid");
@@ -59,7 +60,11 @@ describe("cover settlement", () => {
 
   it("refunds a dry shift without revealing the preimage", async () => {
     const engine = fiber();
-    const shift = await createCover(engine, { ...cover, roleId: "vendor", cityId: "abuja", stakeCkb: 50 });
+    const shift = await createCover(
+      engine,
+      { ...cover, roleId: "vendor", cityId: "abuja", stakeCkb: 50 },
+      new Date("2026-12-17T18:00:00.000Z"),
+    );
     const done = await refund(
       engine,
       shift,
@@ -72,6 +77,7 @@ describe("cover settlement", () => {
         longitude: shift.longitude,
         observedAt: "2026-12-17T18:10:00.000Z",
       }),
+      new Date("2026-12-17T18:10:00.000Z"),
     );
     expect(done.status).toBe("refunded");
     expect(done.invoiceStatus).toBe("Cancelled");
@@ -87,7 +93,8 @@ describe("cover settlement", () => {
 
   it("keeps the hold when live rain is under the threshold", async () => {
     const engine = fiber();
-    const shift = await createCover(engine, { ...cover, roleId: "event", cityId: "nairobi", thresholdMmHr: 5 });
+    const when = new Date("2026-12-17T18:00:00.000Z");
+    const shift = await createCover(engine, { ...cover, roleId: "event", cityId: "nairobi", thresholdMmHr: 5 }, when);
     const reading = await fetchOpenMeteo({
       latitude: shift.latitude,
       longitude: shift.longitude,
@@ -104,7 +111,7 @@ describe("cover settlement", () => {
     });
     expect(reading.rainfallMmHr).toBeCloseTo(0.8);
     expect(reading.breached).toBe(false);
-    const watched = await observe(engine, shift, reading);
+    const watched = await observe(engine, shift, reading, when);
     expect(watched.status).toBe("locked");
     expect(watched.liveObservedAt).toBe("2026-12-17T18:00:00.000Z");
     expect(watched.hourlyMm).toEqual([0.2, 1.2]);
@@ -112,7 +119,7 @@ describe("cover settlement", () => {
 
   it("pays when a live reading crosses the threshold", async () => {
     const engine = fiber();
-    const shift = await createCover(engine, cover);
+    const shift = await createCover(engine, cover, new Date("2026-12-17T15:00:00.000Z"));
     const reading = await fetchOpenMeteo({
       latitude: shift.latitude,
       longitude: shift.longitude,
@@ -127,7 +134,7 @@ describe("cover settlement", () => {
         ),
     });
     expect(reading.breached).toBe(true);
-    const paid = await payout(engine, shift, reading);
+    const paid = await payout(engine, shift, reading, new Date("2026-12-17T15:00:00.000Z"));
     expect(paid.status).toBe("paid");
     expect(paid.oracleSource).toBe("open-meteo");
     expect(paid.liveOracleHash).toBe(paid.oracleHash);
@@ -148,6 +155,61 @@ describe("cover settlement", () => {
       longitude: 1,
       observedAt: "2026-12-17T18:00:00.000Z",
     }))).rejects.toThrow(/not holding/);
+  });
+
+  it("rejects observations outside the shift, stale readings, and future readings", async () => {
+    const engine = fiber();
+    const when = new Date("2026-12-17T18:00:00.000Z");
+    const shift = await createCover(engine, cover, when);
+    const storm = (observedAt: string) =>
+      buildDemoReading({
+        kind: "storm",
+        paymentHash: shift.paymentHash,
+        thresholdMmHr: shift.thresholdMmHr,
+        city: shift.cityName,
+        latitude: shift.latitude,
+        longitude: shift.longitude,
+        observedAt,
+      });
+    await expect(payout(engine, shift, storm("2026-12-17T17:59:00.000Z"), when)).rejects.toThrow(/before the covered shift/);
+    await expect(payout(engine, shift, storm("2026-12-17T22:00:01.000Z"), new Date("2026-12-17T22:00:01.000Z"))).rejects.toThrow(/after the covered shift/);
+    await expect(payout(engine, shift, storm("2026-12-17T18:00:00.000Z"), new Date("2026-12-17T18:31:00.000Z"))).rejects.toThrow(/30 minutes old/);
+    await expect(payout(engine, shift, storm("2026-12-17T18:06:00.000Z"), when)).rejects.toThrow(/5 minutes ahead/);
+    const paid = await payout(engine, shift, storm("2026-12-17T18:05:00.000Z"), new Date("2026-12-17T18:05:00.000Z"));
+    expect(paid.status).toBe("paid");
+  });
+
+  it("keeps a failed keysend in payout_pending and pays on reconcile without settling twice", async () => {
+    const node = new SandboxNode(initialSandboxState(), () => Date.UTC(2026, 11, 17, 18));
+    node.keysendOutcome = "Failed";
+    const engine = new SandboxEngine(node);
+    const when = new Date("2026-12-17T18:05:00.000Z");
+    const shift = await createCover(engine, cover, new Date("2026-12-17T18:00:00.000Z"));
+    const pending = await payout(
+      engine,
+      shift,
+      buildDemoReading({
+        kind: "storm",
+        paymentHash: shift.paymentHash,
+        thresholdMmHr: shift.thresholdMmHr,
+        city: shift.cityName,
+        latitude: shift.latitude,
+        longitude: shift.longitude,
+        observedAt: when.toISOString(),
+      }),
+      when,
+    );
+    expect(pending.status).toBe("payout_pending");
+    expect(pending.invoiceStatus).toBe("Paid");
+    expect(pending.payoutError).toMatch(/failed/i);
+    expect(readBalances(engine).local).toBe(ckbToShannons(80_000n + 25n));
+    node.keysendOutcome = "Success";
+    const paid = await reconcilePayout(engine, pending, when);
+    expect(paid.status).toBe("paid");
+    expect(readBalances(engine).local).toBe(ckbToShannons(80_000n + 25n - 200n));
+    const again = await reconcilePayout(engine, paid, when);
+    expect(again.status).toBe("paid");
+    expect(readBalances(engine).local).toBe(ckbToShannons(80_000n + 25n - 200n));
   });
 });
 

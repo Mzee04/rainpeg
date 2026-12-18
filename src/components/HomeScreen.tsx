@@ -7,9 +7,10 @@ import { PudgeProof } from "@/components/PudgeProof";
 import { ReceiptCard } from "@/components/ReceiptCard";
 import { notifyRpc, useFiberStatus } from "@/components/Shell";
 import { CITIES, ROLES, STAKES, THRESHOLDS, type RoleId } from "@/lib/catalog";
-import { formatInstant, formatMm, formatRainWindow, formatShiftClock, weatherLabel } from "@/lib/format";
+import { formatInstant, formatMm, formatRainWindow, formatShiftClock, shortHash, weatherLabel } from "@/lib/format";
 import { identity, PITCH, POSITIONING } from "@/lib/identity";
 import { formatCkbAmount, formatNgnFromCkb, formatUsdFromCkb, payoutCkb, PRICE_NOTE } from "@/lib/money";
+import { invoiceQr } from "@/lib/qr";
 import type { PublicShift } from "@/lib/types";
 
 export function HomeScreen() {
@@ -23,15 +24,14 @@ export function HomeScreen() {
   const [stake, setStake] = useState<number>(25);
   const [rebatePubkey, setRebatePubkey] = useState("");
   const [shifts, setShifts] = useState<PublicShift[]>([]);
-  const [tokens, setTokens] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [pendingScroll, setPendingScroll] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
-    setTokens(readCoverTokens());
     void refresh();
   }, []);
 
@@ -39,6 +39,15 @@ export function HomeScreen() {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
+
+  const watching = shifts.some(
+    (shift) => shift.status === "locked" || shift.status === "awaiting_payment" || shift.status === "payout_pending",
+  );
+  useEffect(() => {
+    if (!watching) return;
+    const timer = window.setInterval(() => void refresh(), 8000);
+    return () => window.clearInterval(timer);
+  }, [watching]);
 
   useEffect(() => {
     if (!pendingScroll) return;
@@ -79,8 +88,8 @@ export function HomeScreen() {
       const body = (await response.json()) as { shift?: PublicShift; actionToken?: string; error?: string };
       if (!response.ok || !body.shift || !body.actionToken) throw new Error(body.error || "Could not lock the hold.");
       rememberCoverToken(body.shift.id, body.actionToken);
-      setTokens(readCoverTokens());
       setShifts((current) => [body.shift!, ...current.filter((shift) => shift.id !== body.shift!.id)]);
+      setSelectedId(body.shift.id);
       setPendingScroll(true);
       notifyRpc();
     } catch (err) {
@@ -110,17 +119,22 @@ export function HomeScreen() {
     }
   }
 
-  const featured = shifts.find((shift) => tokens[shift.id]) ?? shifts[0] ?? null;
-  const canControl = featured ? Boolean(tokens[featured.id]) : false;
+  const openShifts = shifts.filter(
+    (shift) => shift.status === "locked" || shift.status === "awaiting_payment" || shift.status === "payout_pending",
+  );
+  const featured = shifts.find((shift) => shift.id === selectedId) ?? openShifts[0] ?? shifts[0] ?? null;
+  const canControl = Boolean(featured);
   const role = ROLES.find((item) => item.id === roleId) ?? ROLES[0];
   const rebate = payoutCkb(stake);
 
   return (
     <div className="space-y-4">
-      <section className="panel rounded-3xl p-5">
+      <section className="px-1 pt-1">
         <p className="text-[11px] uppercase tracking-[0.18em] text-rain">{identity.track}</p>
-        <blockquote className="mt-3 font-serif text-2xl leading-snug text-foam">“{PITCH}”</blockquote>
-        <p className="mt-3 text-sm font-medium text-amber">{POSITIONING}</p>
+        <h1 className="mt-1 font-serif text-3xl leading-tight text-foam sm:text-4xl">Instant rain rebates over Fiber.</h1>
+        <p className="mt-1 max-w-xl text-sm text-mist">Lock a cover. If modelled rainfall crosses your line, the pool pays 8× in seconds.</p>
+        <p className="sr-only">{PITCH}</p>
+        <p className="mt-1 text-xs text-amber">{POSITIONING}</p>
       </section>
 
       {featured ? (
@@ -130,6 +144,8 @@ export function HomeScreen() {
           busy={busy}
           now={now}
           error={actionError}
+          shifts={openShifts}
+          onSelect={setSelectedId}
           onAction={(action) => act(featured.id, action)}
         />
       ) : null}
@@ -287,7 +303,7 @@ export function HomeScreen() {
           disabled={busy !== null}
           className="focus-ring h-14 w-full rounded-2xl bg-amber text-base font-semibold text-[#1a1408] disabled:opacity-60"
         >
-          {busy === "lock" ? "Locking Fiber hold…" : "Lock Fiber Hold Invoice"}
+          {busy === "lock" ? "Locking cover…" : "Lock Cover"}
         </button>
         <p className="text-xs text-mist">
           {role.name} in {cityId === "custom" ? cityName || "a custom pin" : CITIES.find((city) => city.id === cityId)?.name}. Locks{" "}
@@ -319,20 +335,31 @@ export function HomeScreen() {
 
 function ShiftCard({
   shift,
+  shifts,
   canControl,
   busy,
   now,
   error,
+  onSelect,
   onAction,
 }: {
   shift: PublicShift;
+  shifts: PublicShift[];
   canControl: boolean;
   busy: string | null;
   now: number;
   error: string | null;
+  onSelect: (id: string) => void;
   onAction: (action: string) => void;
 }) {
-  const open = shift.status === "locked" || shift.status === "awaiting_payment";
+  const open = shift.status === "locked" || shift.status === "awaiting_payment" || shift.status === "payout_pending";
+  const livePay = shift.fiberMode === "live" || shift.status === "awaiting_payment";
+  const steps = [
+    { label: "Fiber hold received", done: shift.status !== "awaiting_payment" },
+    { label: "Weather monitoring", done: Boolean(shift.observedAt) || shift.status === "paid" || shift.status === "refunded" },
+    { label: "Rainfall trigger", done: shift.status === "paid" || shift.status === "payout_pending" },
+    { label: "Payout or release", done: shift.status === "paid" || shift.status === "refunded" || shift.status === "cancelled" },
+  ];
   return (
     <section id="live-shift" className="panel scroll-mt-28 space-y-4 rounded-3xl p-5">
       <div className="flex items-start justify-between gap-3">
@@ -346,7 +373,39 @@ function ShiftCard({
         </div>
         <span className="rounded-full border border-white/15 px-2 py-1 text-xs capitalize text-mist">{shift.status.replaceAll("_", " ")}</span>
       </div>
-      <Gauge value={shift.rainfallMmHr} threshold={shift.thresholdMmHr} hourly={shift.hourlyMm} />
+      {shifts.length > 1 ? (
+        <div className="flex flex-wrap gap-2" aria-label="My shifts">
+          {shifts.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={`focus-ring rounded-full border px-3 py-1 text-xs ${item.id === shift.id ? "border-rain text-rain" : "border-white/15 text-mist"}`}
+              onClick={() => onSelect(item.id)}
+            >
+              My shifts · {item.cityName}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      <ol className="grid gap-2 sm:grid-cols-4">
+        {steps.map((step, index) => (
+          <li key={step.label} className={`rounded-2xl border px-3 py-2 text-xs ${step.done ? "border-rain/40 text-rain" : "border-white/10 text-mist"}`}>
+            {index + 1}. {step.label}
+          </li>
+        ))}
+      </ol>
+      <p className="text-xs text-mist">
+        Last checked {formatInstant(shift.lastCheckedAt)} · Next check {formatInstant(shift.nextCheckAt)}
+      </p>
+      {shift.openNote ? <p className="text-sm text-amber">{shift.openNote}</p> : null}
+      {shift.weatherStatus === "unavailable" ? <p className="text-sm text-amber">Weather provider unavailable. {shift.weatherError}</p> : null}
+      <Gauge
+        value={shift.rainfallMmHr}
+        threshold={shift.thresholdMmHr}
+        hourly={shift.hourlyMm}
+        hourlyTimes={shift.hourlyTimes}
+        hourlyPast={shift.hourlyPast}
+      />
       {shift.observedAt ? (
         <p className="text-xs text-mist">
           {shift.oracleLabel} · {formatInstant(shift.observedAt)}
@@ -376,26 +435,41 @@ function ShiftCard({
             className="focus-ring rounded-2xl border border-rain/50 px-3 py-3 text-sm font-medium text-rain disabled:opacity-60"
             onClick={() => onAction("live")}
           >
-            {busy === "live" ? "Reading Open-Meteo…" : "Check Live Open-Meteo Rainfall"}
+            {busy === "live" ? "Reading modelled rainfall…" : "Check modelled current rainfall"}
           </button>
-          <button
-            type="button"
-            data-testid="judge-storm"
-            disabled={busy !== null || shift.status !== "locked"}
-            className="focus-ring rounded-2xl bg-storm px-3 py-3 text-sm font-semibold text-[#2a120e] disabled:opacity-60"
-            onClick={() => onAction("storm")}
-          >
-            {busy === "storm" ? "Settling hold…" : "Judge Demo: Simulate Storm (6.4 mm/hr)"}
-          </button>
-          <button
-            type="button"
-            data-testid="end-dry"
-            disabled={busy !== null || shift.status !== "locked"}
-            className="focus-ring rounded-2xl border border-white/15 px-3 py-3 text-sm text-foam disabled:opacity-60"
-            onClick={() => onAction("dry")}
-          >
-            {busy === "dry" ? "Cancelling hold…" : "End Dry Shift (0.0 mm/hr)"}
-          </button>
+          {livePay ? <LiveInvoice invoice={shift.invoiceAddress} status={shift.invoiceStatus} /> : null}
+          {shift.fiberMode !== "live" ? (
+            <>
+              <button
+                type="button"
+                data-testid="judge-storm"
+                disabled={busy !== null || shift.status !== "locked"}
+                className="focus-ring rounded-2xl bg-storm px-3 py-3 text-sm font-semibold text-[#2a120e] disabled:opacity-60"
+                onClick={() => onAction("storm")}
+              >
+                {busy === "storm" ? "Settling hold…" : "Judge Demo: Simulate Storm (6.4 mm/hr)"}
+              </button>
+              <button
+                type="button"
+                data-testid="end-dry"
+                disabled={busy !== null || shift.status !== "locked"}
+                className="focus-ring rounded-2xl border border-white/15 px-3 py-3 text-sm text-foam disabled:opacity-60"
+                onClick={() => onAction("dry")}
+              >
+                {busy === "dry" ? "Cancelling hold…" : "End Dry Shift (0.0 mm/hr)"}
+              </button>
+            </>
+          ) : null}
+          {shift.status === "payout_pending" ? (
+            <button
+              type="button"
+              disabled={busy !== null}
+              className="focus-ring rounded-2xl border border-amber/40 px-3 py-3 text-sm text-amber disabled:opacity-60"
+              onClick={() => onAction("reconcile")}
+            >
+              {busy === "reconcile" ? "Checking keysend…" : "Reconcile payout"}
+            </button>
+          ) : null}
           <button
             type="button"
             data-testid="cancel-hold"
@@ -406,15 +480,14 @@ function ShiftCard({
             Cancel before the outcome and refund
           </button>
         </div>
-      ) : open ? (
-        <p className="text-sm text-mist">
-          This cover was locked in another browser. Lock a hold here to run the rainfall controls on your own invoice.
-        </p>
       ) : (
         <ReceiptCard shift={shift} />
       )}
       {error ? <p className="text-sm text-storm">{error}</p> : null}
-      <p className="break-all font-mono text-[11px] text-mist">invoice {shift.invoiceStatus} · {shift.paymentHash}</p>
+      <p className="flex items-center gap-2 font-mono text-[11px] text-mist">
+        invoice {shift.invoiceStatus} · {shortHash(shift.paymentHash, 12, 6)}
+        {shift.payoutError ? <span className="font-sans text-amber">{shift.payoutError}</span> : null}
+      </p>
     </section>
   );
 }
@@ -424,7 +497,8 @@ const TOKEN_KEY = "rainpeg-cover-tokens";
 function readCoverTokens(): Record<string, string> {
   if (typeof window === "undefined") return {};
   try {
-    const parsed = JSON.parse(window.sessionStorage.getItem(TOKEN_KEY) || "{}") as unknown;
+    const stored = window.localStorage.getItem(TOKEN_KEY) || window.sessionStorage.getItem(TOKEN_KEY) || "{}";
+    const parsed = JSON.parse(stored) as unknown;
     if (!parsed || typeof parsed !== "object") return {};
     return Object.fromEntries(
       Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
@@ -437,7 +511,34 @@ function readCoverTokens(): Record<string, string> {
 function rememberCoverToken(id: string, token: string) {
   const tokens = readCoverTokens();
   tokens[id] = token;
-  window.sessionStorage.setItem(TOKEN_KEY, JSON.stringify(tokens));
+  window.localStorage.setItem(TOKEN_KEY, JSON.stringify(tokens));
+}
+
+function LiveInvoice({ invoice, status }: { invoice: string; status: string }) {
+  const [svg, setSvg] = useState("");
+  useEffect(() => {
+    let stop = false;
+    void invoiceQr(invoice).then((markup) => {
+      if (!stop) setSvg(markup);
+    });
+    return () => {
+      stop = true;
+    };
+  }, [invoice]);
+  return (
+    <div className="rounded-2xl border border-white/10 bg-black/20 p-3">
+      <p className="text-sm text-foam">{status === "Open" ? "Awaiting payment" : status === "Received" || status === "Paid" ? "Hold locked" : status}</p>
+      <p className="mt-2 break-all font-mono text-[11px] text-mist">{invoice}</p>
+      <button
+        type="button"
+        className="focus-ring mt-2 rounded-lg border border-white/15 px-2 py-1 text-xs text-mist"
+        onClick={() => void navigator.clipboard.writeText(invoice)}
+      >
+        Copy invoice
+      </button>
+      {svg ? <div className="mt-3 max-w-[220px] rounded-xl bg-white p-2" dangerouslySetInnerHTML={{ __html: svg }} /> : null}
+    </div>
+  );
 }
 
 function choice(on: boolean) {

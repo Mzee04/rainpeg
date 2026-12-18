@@ -39,7 +39,14 @@ export function PoolScreen() {
           <Stat label="Rebates paid" value={String(pool.payoutsFired)} />
           <Stat label="Rebate CKB" value={formatCkbAmount(pool.payoutCkb)} />
           <Stat label="Dry refunds" value={String(pool.refunds)} />
+          <Stat label="Reserved liquidity" value={formatCkbAmount(pool.reservedCkb)} />
+          <Stat label="Sponsor floor" value={formatCkbAmount(pool.sponsorFloorCkb)} />
+          <Stat label="Sponsor target" value={formatCkbAmount(pool.sponsorTargetCkb)} />
         </dl>
+        <p className="mt-3 text-xs text-mist">
+          Sandbox local balance is replenished to {formatCkbAmount(pool.sponsorTargetCkb)} when it falls below{" "}
+          {formatCkbAmount(pool.sponsorFloorCkb)}. Reserved liquidity is the sum of open payout amounts.
+        </p>
       </section>
       {pool.channels.map((channel) => (
         <section key={channel.channelId} className="panel rounded-3xl p-5">

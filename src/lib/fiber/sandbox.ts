@@ -105,7 +105,22 @@ export function initialSandboxState(now = Date.UTC(2026, 11, 1)): SandboxState {
   };
 }
 
+export const SPONSOR_FLOOR_CKB = 10_000;
+export const SPONSOR_TARGET_CKB = 80_000;
+
+export function replenishSponsor(state: SandboxState): { replenished: boolean; fromCkb: number; toCkb: number } {
+  const local = BigInt(state.channel.local);
+  const fromCkb = Number(local / SHANNONS_PER_CKB);
+  if (local >= BigInt(SPONSOR_FLOOR_CKB) * SHANNONS_PER_CKB) {
+    return { replenished: false, fromCkb, toCkb: fromCkb };
+  }
+  state.channel.local = (BigInt(SPONSOR_TARGET_CKB) * SHANNONS_PER_CKB).toString();
+  return { replenished: true, fromCkb, toCkb: SPONSOR_TARGET_CKB };
+}
+
 export class SandboxNode {
+  keysendOutcome: "Success" | "Failed" | "Inflight" = "Success";
+
   constructor(
     public state: SandboxState,
     public now: () => number = Date.now,
@@ -121,6 +136,8 @@ export class SandboxNode {
         return this.newInvoice(params);
       case "get_invoice":
         return this.getInvoice(params);
+      case "get_payment":
+        return this.getPayment(params);
       case "settle_invoice":
         return this.settleInvoice(params);
       case "cancel_invoice":
@@ -431,19 +448,22 @@ export class SandboxNode {
       throw new FiberError(-32602, "payment_hash is already in use");
     }
     const now = this.now();
-    this.state.channel.local = subBalance(this.state.channel.local, amount, "local balance");
-    if (target === this.state.channel.peerPubkey) {
-      this.state.channel.remote = addBalance(this.state.channel.remote, amount);
+    const outcome = this.keysendOutcome;
+    if (outcome === "Success") {
+      this.state.channel.local = subBalance(this.state.channel.local, amount, "local balance");
+      if (target === this.state.channel.peerPubkey) {
+        this.state.channel.remote = addBalance(this.state.channel.remote, amount);
+      }
     }
     const payment: PaymentRec = {
       paymentHash,
       preimage,
-      status: "Success",
+      status: outcome,
       amount: amount.toString(),
       fee: "0",
       createdAtMs: now,
       updatedAtMs: now,
-      failedError: null,
+      failedError: outcome === "Failed" ? "keysend failed" : null,
       keysend: true,
       targetPubkey: target,
       invoiceAddress: null,
@@ -451,6 +471,17 @@ export class SandboxNode {
     };
     this.state.payments[paymentHash] = payment;
     return renderPayment(payment, this.routers(POOL_PUBKEY, target, amount));
+  }
+
+  private getPayment(params: unknown) {
+    const body = asObject(params);
+    const paymentHash = parseHash256(body.payment_hash, "payment_hash");
+    const payment = this.state.payments[paymentHash];
+    if (!payment) throw new FiberError(-32602, "payment not found");
+    return renderPayment(
+      payment,
+      this.routers(payment.keysend ? POOL_PUBKEY : RIDER_PUBKEY, payment.targetPubkey ?? POOL_PUBKEY, BigInt(payment.amount)),
+    );
   }
 
   private findInvoice(params: unknown): InvoiceRec {
@@ -513,6 +544,8 @@ function renderPayment(payment: PaymentRec, routers: unknown) {
     last_updated_at: toHex(BigInt(payment.updatedAtMs)),
     failed_error: payment.failedError,
     fee: toHex(BigInt(payment.fee)),
+    amount: payment.amount,
+    target_pubkey: payment.targetPubkey,
     custom_records: payment.customRecords,
     routers,
   };

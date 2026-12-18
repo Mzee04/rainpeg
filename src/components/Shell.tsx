@@ -60,40 +60,40 @@ export function Shell({ children }: { children: React.ReactNode }) {
   return (
     <FiberContext.Provider value={fiber}>
       <div className="relative z-10 mx-auto min-h-screen max-w-6xl overflow-x-clip px-4 pb-10">
-        <header className="sticky top-0 z-30 -mx-4 border-b border-white/10 bg-[#07141c]/80 px-4 py-3 backdrop-blur-md">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-            <Link href="/" className="focus-ring flex min-w-0 items-center gap-3 rounded-xl">
-              <span className="grid h-10 w-10 place-items-center rounded-2xl bg-rain/15 text-rain" aria-hidden>
+        <header className="z-30 -mx-4 border-b border-white/10 bg-[#07141c]/90 px-4 py-2 lg:sticky lg:top-0 lg:py-3 lg:backdrop-blur-md">
+          <div className="flex items-center gap-2">
+            <Link href="/" className="focus-ring flex min-w-0 items-center gap-2 rounded-xl lg:gap-3">
+              <span className="grid h-8 w-8 place-items-center rounded-xl bg-rain/15 text-rain lg:h-10 lg:w-10 lg:rounded-2xl" aria-hidden>
                 <Drop />
               </span>
               <span className="min-w-0">
-                <span className="block font-serif text-2xl leading-none tracking-tight text-foam">{identity.name}</span>
-                <span className="block truncate text-xs text-mist">{identity.tagline}</span>
+                <span className="block font-serif text-xl leading-none tracking-tight text-foam lg:text-2xl">{identity.name}</span>
+                <span className="hidden truncate text-xs text-mist sm:block">{identity.tagline}</span>
               </span>
             </Link>
-            <div className="sm:ml-auto sm:text-right">
+            <div className="ml-auto min-w-0 text-right">
               <p
                 data-testid="mode-badge"
-                className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-left text-xs font-medium ${
+                className={`inline-flex max-w-full items-center gap-1.5 truncate rounded-full border px-2 py-0.5 text-left text-[10px] font-medium sm:px-3 sm:py-1 sm:text-xs ${
                   live ? "border-rain/40 bg-rain/10 text-rain" : "border-amber/40 bg-amber/10 text-amber"
                 }`}
               >
-                <span className={`h-1.5 w-1.5 rounded-full ${live ? "bg-rain" : "bg-amber"}`} />
-                {badge}
+                <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${live ? "bg-rain" : "bg-amber"}`} />
+                <span className="truncate">{badge}</span>
               </p>
               {fiber?.probeError ? (
                 <p className="mt-1 text-[11px] text-amber">Configured RPC did not respond — sandbox is active</p>
               ) : null}
             </div>
           </div>
-          <nav className="mt-3 grid grid-cols-4 gap-1 rounded-2xl bg-white/5 p-1 text-sm">
+          <nav className="mt-1.5 grid grid-cols-4 gap-1 rounded-xl bg-white/5 p-0.5 text-xs sm:mt-3 sm:rounded-2xl sm:p-1 sm:text-sm">
             {LINKS.map((link) => {
               const active = pathname === link.href;
               return (
                 <Link
                   key={link.href}
                   href={link.href}
-                  className={`focus-ring rounded-xl px-2 py-2 text-center ${
+                  className={`focus-ring rounded-lg px-2 py-1.5 text-center sm:rounded-xl sm:py-2 ${
                     active ? "bg-foam text-ink" : "text-mist hover:text-foam"
                   }`}
                 >
@@ -105,7 +105,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
         </header>
         <button
           type="button"
-          className="focus-ring mt-4 flex w-full items-center justify-between rounded-2xl border border-white/10 bg-white/5 px-3 py-2 text-sm text-foam lg:hidden"
+          className="focus-ring mt-2 flex w-full items-center justify-between rounded-xl border border-white/10 bg-white/5 px-3 py-1.5 text-sm text-foam lg:hidden"
           onClick={() => setOpen(true)}
         >
           <span>Fiber Protocol Inspector</span>
@@ -160,12 +160,12 @@ function Inspector({ calls, docked = false }: { calls: CallRow[]; docked?: boole
         <ol className="mt-3 space-y-2">
           {calls.map((call, index) => (
             <li key={call.id ?? `${call.at}-${call.method}-${index}`}>
-              <details open={index === 0} className="rounded-2xl border border-white/10 bg-black/20 px-3 py-2">
+              <details className="rounded-2xl border border-white/10 bg-black/20 px-3 py-2">
                 <summary className="cursor-pointer list-none">
                   <span className="flex items-center justify-between gap-2 text-sm">
                     <span className="font-mono text-rain">{call.method}</span>
                     <span className="text-xs text-mist">
-                      {call.ok ? "ok" : "error"} · {call.latencyMs.toFixed(1)} ms
+                      {call.ok ? "ok" : "error"} · {call.mode === "sandbox" ? "Simulated RPC latency" : "latency"} {call.latencyMs.toFixed(1)} ms
                     </span>
                   </span>
                   <span className="mt-1 block truncate font-mono text-[11px] text-mist">{callSummary(call)}</span>

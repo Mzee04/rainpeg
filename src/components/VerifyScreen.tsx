@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { CopyButton } from "@/components/ReceiptCard";
 import { notifyRpc } from "@/components/Shell";
-import { formatInstant, formatMm } from "@/lib/format";
+import { formatInstant, formatMm, shortHash } from "@/lib/format";
 import { formatCkbAmount } from "@/lib/money";
 import type { Verification } from "@/lib/types";
 
@@ -26,6 +26,21 @@ export function VerifyScreen() {
     // The hash in the URL is the receipt to open.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initial]);
+
+  async function loadSample() {
+    setBusy(true);
+    setError(null);
+    try {
+      const response = await fetch("/api/verify/sample", { method: "POST" });
+      const body = (await response.json()) as { hash?: string; error?: string };
+      if (!response.ok || !body.hash) throw new Error(body.error || "Could not load a sample receipt.");
+      setHash(body.hash);
+      await lookup(body.hash, true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load a sample receipt.");
+      setBusy(false);
+    }
+  }
 
   async function lookup(value: string, writeUrl: boolean) {
     setBusy(true);
@@ -80,47 +95,90 @@ export function VerifyScreen() {
           </button>
         </form>
         {error ? <p className="mt-3 text-sm text-storm">{error}</p> : null}
+        {!result && !busy ? (
+          <button
+            type="button"
+            className="focus-ring mt-4 text-sm text-rain underline-offset-2 hover:underline"
+            onClick={() => void loadSample()}
+          >
+            Load sample receipt
+          </button>
+        ) : null}
       </section>
       {result ? (
         <section className="panel space-y-3 rounded-3xl p-5" data-testid="verify-result">
-          {result.oracleSource && result.oracleSource !== "open-meteo" ? (
-            <p data-testid="demo-badge" className="rounded-2xl border border-amber/40 bg-amber/15 px-3 py-2 text-sm font-medium text-amber">
-              Judge demo trigger, not live weather
+          {result.triggerSource === "Judge Demo Override" ? (
+            <p data-testid="demo-badge" className="inline-flex rounded-full border border-amber/40 bg-amber/15 px-3 py-1 text-sm font-medium text-amber">
+              Judge Demo Override
             </p>
           ) : null}
           <h3 className="font-serif text-2xl">
             {result.roleName} · {result.cityName}
           </h3>
-          <Check ok={result.preimageMatches === true} label="SHA-256(preimage) matches payment_hash" detail={matchText(result.preimageMatches)} />
-          <Check ok={result.invoiceStatus === "Paid" || result.invoiceStatus === "Cancelled"} label={`Invoice status ${result.invoiceStatus}`} detail={result.fiberModeLabel} />
-          <Check ok={result.oracleMatches === true} label="Oracle attestation matches the stored weather payload" detail={matchText(result.oracleMatches)} />
-          {result.liveOracleHash ? (
-            <Check
-              ok={result.liveOracleMatches === true}
-              label="Open-Meteo payload hash"
-              detail={`${formatInstant(result.liveObservedAt)} · ${formatMm(result.liveRainfallMmHr)} mm/hr`}
-            />
-          ) : null}
           <p className="text-sm text-mist">
             {result.status === "paid"
               ? `Rebate ${formatCkbAmount(result.payoutCkb)} after ${formatMm(result.rainfallMmHr)} mm/hr crossed ${result.thresholdMmHr.toFixed(1)}.`
-              : `Cover ${formatCkbAmount(result.stakeCkb)}. Trigger ${result.oracleLabel ?? "none"}.`}
+              : `Cover ${formatCkbAmount(result.stakeCkb)}.`}
           </p>
-          <HashLine label="payment_hash" value={result.paymentHash} />
-          {result.preimage ? <HashLine label="preimage" value={result.preimage} /> : <p className="text-sm text-mist">Preimage withheld. The hold was not settled.</p>}
-          {result.oracleHash ? <HashLine label="oracle hash" value={result.oracleHash} /> : null}
-          {result.observedAt ? <p className="text-sm text-mist">Observed {formatInstant(result.observedAt)}</p> : null}
-          {result.latencyMs != null ? <p className="text-sm text-mist">Settlement Fiber calls {result.latencyMs.toFixed(1)} ms</p> : null}
+          <Check
+            ok={result.incomingPaid === true}
+            neutral={result.preimageWithheld === true}
+            label="Incoming hold settlement"
+            detail={
+              result.preimageWithheld
+                ? "Not applicable — preimage correctly withheld"
+                : `${result.invoiceStatus} · ${matchText(result.preimageMatches)}`
+            }
+          />
+          <Check
+            ok={result.outgoingConfirmed === true}
+            neutral={result.outgoingConfirmed == null}
+            label="Outgoing keysend payout"
+            detail={
+              result.outgoingConfirmed == null
+                ? "Not applicable — preimage correctly withheld"
+                : `${result.outgoingStatus ?? "unknown"} · ${result.outgoingAmountCkb ?? "—"} CKB · ${shortHash(result.outgoingRecipient ?? "", 10, 6)}`
+            }
+          />
+          <Check
+            ok={result.oracleMatches === true}
+            label="Weather payload integrity"
+            detail={matchText(result.oracleMatches)}
+          />
+          <Check
+            ok={result.windowOk === true}
+            label="Shift window"
+            detail={result.windowOk ? "Observation is inside the covered shift." : "Observation is outside the covered shift."}
+          />
+          <Check
+            ok={result.triggerSource === "Live Open-Meteo"}
+            neutral={result.triggerSource === "Judge Demo Override" || result.triggerSource == null}
+            label="Trigger source"
+            detail={result.triggerSource ?? "—"}
+          />
+          <details className="rounded-2xl border border-white/10 px-3 py-2">
+            <summary className="cursor-pointer text-sm text-mist">Technical verification details</summary>
+            <div className="mt-3 space-y-2">
+              <HashLine label="payment_hash" value={result.paymentHash} full />
+              {result.preimage ? <HashLine label="preimage" value={result.preimage} full /> : null}
+              {result.payoutPaymentHash ? <HashLine label="outgoing payment_hash" value={result.payoutPaymentHash} full /> : null}
+              {result.oracleHash ? <HashLine label="weather payload hash" value={result.oracleHash} full /> : null}
+              {result.oraclePayload ? <HashLine label="weather payload" value={result.oraclePayload} full /> : null}
+              {result.observedAt ? <p className="text-sm text-mist">Observed {formatInstant(result.observedAt)}</p> : null}
+            </div>
+          </details>
         </section>
       ) : null}
     </div>
   );
 }
 
-function Check({ ok, label, detail }: { ok: boolean; label: string; detail: string }) {
+function Check({ ok, neutral = false, label, detail }: { ok: boolean; neutral?: boolean; label: string; detail: string }) {
+  const tone = neutral && !ok ? "text-rain" : ok ? "text-rain" : "text-amber";
+  const word = neutral && !ok ? "Noted" : ok ? "Match" : "Check";
   return (
     <div className="rounded-2xl border border-white/10 px-3 py-2">
-      <p className={ok ? "text-rain" : "text-amber"}>{ok ? "Match" : "Check"} · {label}</p>
+      <p className={tone}>{word} · {label}</p>
       <p className="text-xs text-mist">{detail}</p>
     </div>
   );
@@ -132,11 +190,11 @@ function matchText(value: boolean | null): string {
   return "Nothing to recompute yet.";
 }
 
-function HashLine({ label, value }: { label: string; value: string }) {
+function HashLine({ label, value, full = false }: { label: string; value: string; full?: boolean }) {
   return (
     <p className="flex items-start gap-2 text-xs">
       <span className="text-mist">{label}</span>
-      <span className="break-all font-mono">{value}</span>
+      <span className={full ? "break-all font-mono" : "font-mono"}>{full ? value : shortHash(value, 14, 8)}</span>
       <CopyButton value={value} />
     </p>
   );

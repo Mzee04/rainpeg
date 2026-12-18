@@ -7,7 +7,8 @@ describe("cover control", () => {
     const token = newActionToken();
     expect(token).toMatch(/^[0-9a-f]{64}$/);
     expect(tokensMatch(token, token)).toBe(true);
-    expect(tokensMatch(token, `${token.slice(0, -1)}a`)).toBe(false);
+    const flipped = `${token.slice(0, -1)}${token.endsWith("a") ? "b" : "a"}`;
+    expect(tokensMatch(token, flipped)).toBe(false);
     expect(tokensMatch(token, "")).toBe(false);
     expect(tokensMatch(undefined, token)).toBe(false);
     expect(tokensMatch(token, token.toUpperCase())).toBe(false);

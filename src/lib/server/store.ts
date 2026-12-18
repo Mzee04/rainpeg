@@ -2,6 +2,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 
+import { hydrateShift } from "@/lib/cover";
 import { redactRpc } from "@/lib/cover-auth";
 
 import type { Sql } from "@/lib/db";
@@ -74,7 +75,7 @@ export async function shiftById(sql: Sql, id: string, sessionId?: string): Promi
   const rows = sessionId
     ? await sql<{ payload: string }>("select payload from shifts where id = $1 and session_id = $2", [id, sessionId])
     : await sql<{ payload: string }>("select payload from shifts where id = $1", [id]);
-  return rows[0] ? (JSON.parse(rows[0].payload) as ShiftRecord) : null;
+  return rows[0] ? hydrateShift(JSON.parse(rows[0].payload) as ShiftRecord) : null;
 }
 
 export async function shiftByHash(sql: Sql, hash: string): Promise<ShiftRecord | null> {
@@ -82,7 +83,7 @@ export async function shiftByHash(sql: Sql, hash: string): Promise<ShiftRecord |
     "select payload from shifts where payment_hash = $1 or payout_payment_hash = $1 limit 1",
     [hash],
   );
-  return rows[0] ? (JSON.parse(rows[0].payload) as ShiftRecord) : null;
+  return rows[0] ? hydrateShift(JSON.parse(rows[0].payload) as ShiftRecord) : null;
 }
 
 export async function listShifts(sql: Sql, sessionId?: string): Promise<ShiftRecord[]> {
@@ -92,7 +93,7 @@ export async function listShifts(sql: Sql, sessionId?: string): Promise<ShiftRec
         [sessionId],
       )
     : await sql<{ payload: string }>("select payload from shifts order by created_at desc");
-  return rows.map((row) => JSON.parse(row.payload) as ShiftRecord);
+  return rows.map((row) => hydrateShift(JSON.parse(row.payload) as ShiftRecord));
 }
 
 export async function countShifts(sql: Sql): Promise<number> {
@@ -101,13 +102,34 @@ export async function countShifts(sql: Sql): Promise<number> {
 }
 
 export async function pruneShifts(sql: Sql): Promise<void> {
-  const rows = await sql<{ id: string; status: string }>("select id, status from shifts order by created_at asc");
-  if (rows.length < 100) return;
-  const terminal = rows.filter(
-    (row) => row.status === "paid" || row.status === "refunded" || row.status === "cancelled",
+  const rows = await sql<{ id: string }>(
+    "select id from shifts where status = 'cancelled' order by created_at asc",
   );
-  for (const row of terminal.slice(0, rows.length - 80)) {
+  for (const row of rows.slice(0, Math.max(0, rows.length - 40))) {
     await sql("delete from shifts where id = $1", [row.id]);
+  }
+}
+
+export async function consumeRateLimit(
+  sql: Sql,
+  key: string,
+  limit: number,
+  windowMs: number,
+  now = Date.now(),
+): Promise<void> {
+  const rows = await sql<{ hits: number | string }>(
+    `insert into rate_buckets (key, hits, reset_ms)
+     values ($1, 1, $2)
+     on conflict (key) do update set
+       hits = case when rate_buckets.reset_ms <= $3 then 1 else rate_buckets.hits + 1 end,
+       reset_ms = case when rate_buckets.reset_ms <= $3 then $2 else rate_buckets.reset_ms end
+     returning hits`,
+    [key, now + windowMs, now],
+  );
+  if (Number(rows[0]?.hits ?? 0) > limit) {
+    const error = new Error("Too many requests. Wait a moment and try again.");
+    error.name = "RateLimitError";
+    throw error;
   }
 }
 
@@ -126,7 +148,12 @@ export async function insertLogs(sql: Sql, calls: RpcLog[], sessionId: string): 
     ]);
   }
   if (calls.length > 0) {
-    await sql("delete from rpc_log where id in (select id from rpc_log order by created_at desc offset 120)");
+    await sql(
+      `delete from rpc_log where session_id = $1 and id in (
+         select id from rpc_log where session_id = $1 order by created_at desc offset 60
+       )`,
+      [sessionId],
+    );
   }
 }
 

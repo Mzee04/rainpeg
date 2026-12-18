@@ -18,7 +18,16 @@ export type WeatherReading = {
   longitude: number;
   city: string;
   hourlyMm: number[];
+  hourlyTimes: string[];
+  hourlyPast: boolean[];
 };
+
+export class WeatherUnavailable extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "WeatherUnavailable";
+  }
+}
 
 export function crossesThreshold(mmHr: number, threshold: number): boolean {
   return Number.isFinite(mmHr) && Number.isFinite(threshold) && mmHr >= threshold;
@@ -73,6 +82,8 @@ export function buildDemoReading(input: {
     longitude: input.longitude,
     city: input.city,
     hourlyMm: [],
+    hourlyTimes: [],
+    hourlyPast: [],
   };
 }
 
@@ -104,15 +115,23 @@ export async function fetchOpenMeteo(input: {
   city: string;
   thresholdMmHr: number;
   fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
 }): Promise<WeatherReading & { url: string; httpStatus: number }> {
   const url = openMeteoUrl(input.latitude, input.longitude);
   const doFetch = input.fetchImpl ?? fetch;
-  const response = await doFetch(url, {
-    headers: { accept: "application/json", "user-agent": "RainPeg/1.0 (hackathon)" },
-    cache: "no-store",
-  });
+  let response: Response;
+  try {
+    response = await doFetch(url, {
+      headers: { accept: "application/json", "user-agent": "RainPeg/1.0 (hackathon)" },
+      cache: "no-store",
+      signal: input.signal ?? AbortSignal.timeout(8000),
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Open-Meteo request failed";
+    throw new WeatherUnavailable(`Weather provider unavailable: ${message}`);
+  }
   if (!response.ok) {
-    throw new Error(`Open-Meteo returned HTTP ${response.status}`);
+    throw new WeatherUnavailable(`Weather provider unavailable: Open-Meteo returned HTTP ${response.status}`);
   }
   const payloadRaw = await response.text();
   if (payloadRaw.length > 500_000) throw new Error("Open-Meteo payload was unexpectedly large");
@@ -125,7 +144,7 @@ export async function fetchOpenMeteo(input: {
       precipitation?: number | null;
       weather_code?: number | null;
     };
-    hourly?: { precipitation?: unknown; rain?: unknown };
+    hourly?: { precipitation?: unknown; rain?: unknown; time?: unknown };
   };
   const current = parsed.current ?? {};
   const interval = typeof current.interval === "number" && current.interval > 0 ? current.interval : 3600;
@@ -141,11 +160,20 @@ export async function fetchOpenMeteo(input: {
       : [];
   const hourlyMm = hourlySource.filter((value): value is number => typeof value === "number").slice(0, 24);
   const offset = typeof parsed.utc_offset_seconds === "number" ? parsed.utc_offset_seconds : 0;
+  const rawTimes = Array.isArray(parsed.hourly?.time) ? parsed.hourly.time : [];
+  const hourlyTimes = rawTimes
+    .slice(0, hourlyMm.length)
+    .map((value) => (typeof value === "string" ? openMeteoTimeToUtc(value, offset) : ""));
+  const clock = Date.now();
+  const hourlyPast = hourlyTimes.map((value) => {
+    const at = Date.parse(value);
+    return Number.isFinite(at) && at <= clock;
+  });
   const observedAt =
     typeof current.time === "string" ? openMeteoTimeToUtc(current.time, offset) : new Date().toISOString();
   return {
     source: "open-meteo",
-    label: "Check Live Open-Meteo Rainfall",
+    label: "Modelled current rainfall",
     rainfallMmHr,
     rawMillimetres: sum,
     intervalSeconds: interval,
@@ -159,6 +187,8 @@ export async function fetchOpenMeteo(input: {
     longitude: input.longitude,
     city: input.city,
     hourlyMm,
+    hourlyTimes,
+    hourlyPast,
     url,
     httpStatus: response.status,
   };

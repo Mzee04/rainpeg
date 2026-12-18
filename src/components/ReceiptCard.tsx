@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 
-import { formatInstant, formatMm, weatherLabel } from "@/lib/format";
+import { formatInstant, formatMm, shortHash, weatherLabel } from "@/lib/format";
 import { formatCkbAmount, formatNgnFromCkb, formatUsdFromCkb } from "@/lib/money";
 import type { PublicShift } from "@/lib/types";
 
@@ -33,40 +33,43 @@ export function ReceiptCard({ shift }: { shift: PublicShift }) {
           {shift.invoiceStatus}.
         </p>
       )}
+      {refunded || cancelled ? (
+        <p className="mt-3 text-sm text-rain">Not applicable — preimage correctly withheld</p>
+      ) : null}
       <dl className="mt-4 space-y-3 text-sm">
-        <Field label="payment_hash" value={shift.paymentHash} />
-        {paid && shift.preimage ? <Field label="preimage" value={shift.preimage} /> : null}
-        {shift.payoutPaymentHash ? <Field label="keysend payment_hash" value={shift.payoutPaymentHash} /> : null}
+        <ShortField label="payment_hash" value={shift.paymentHash} />
+        {paid && shift.preimage ? <ShortField label="preimage" value={shift.preimage} /> : null}
+        {shift.payoutPaymentHash ? <ShortField label="keysend payment_hash" value={shift.payoutPaymentHash} /> : null}
         {cancelled ? null : (
           <div>
             <dt className="text-mist">Trigger</dt>
             <dd className="break-words">
-              {shift.oracleLabel ?? "—"} · {formatMm(shift.rainfallMmHr)} mm/hr · threshold {shift.thresholdMmHr.toFixed(1)}
+              {shift.oracleSource === "open-meteo" ? "Live Open-Meteo" : shift.oracleSource === "judge-demo" ? "Judge Demo Override" : shift.oracleLabel ?? "—"}{" "}
+              · {formatMm(shift.rainfallMmHr)} mm/hr · threshold {shift.thresholdMmHr.toFixed(1)}
             </dd>
             <dd className="break-words text-mist">
-              {shift.oracleSource === "open-meteo" ? "Open-Meteo observation" : "Demo override, not an Open-Meteo observation"} ·{" "}
-              {formatInstant(shift.observedAt)}
+              Modelled current rainfall · {formatInstant(shift.observedAt)}
               {shift.weatherCode != null ? ` · ${weatherLabel(shift.weatherCode)}` : ""}
             </dd>
           </div>
         )}
-        {shift.liveObservedAt ? (
+        {shift.fiberMode === "sandbox" && shift.latencyMs != null ? (
           <div>
-            <dt className="text-mist">Open-Meteo timestamp</dt>
-            <dd>
-              {formatInstant(shift.liveObservedAt)} · {formatMm(shift.liveRainfallMmHr)} mm/hr
-              {shift.oracleSource === "judge-demo" ? " (did not trigger this payout)" : ""}
-            </dd>
-          </div>
-        ) : null}
-        {cancelled ? null : <Field label="Oracle attestation" value={shift.oracleHash ?? "—"} />}
-        {shift.latencyMs != null ? (
-          <div>
-            <dt className="text-mist">Fiber latency</dt>
+            <dt className="text-mist">Simulated RPC latency</dt>
             <dd>{shift.latencyMs.toFixed(1)} ms</dd>
           </div>
         ) : null}
       </dl>
+      <details className="mt-4 rounded-2xl border border-white/10 px-3 py-2 text-sm">
+        <summary className="cursor-pointer text-mist">Technical verification details</summary>
+        <dl className="mt-3 space-y-3">
+          <Field label="payment_hash" value={shift.paymentHash} />
+          {paid && shift.preimage ? <Field label="preimage" value={shift.preimage} /> : null}
+          {shift.payoutPaymentHash ? <Field label="outgoing payment_hash" value={shift.payoutPaymentHash} /> : null}
+          {cancelled ? null : <Field label="Weather payload integrity" value={shift.oracleHash ?? "—"} />}
+          {shift.oraclePayload ? <Field label="Weather payload" value={shift.oraclePayload} /> : null}
+        </dl>
+      </details>
       <Link
         href={`/verify?hash=${encodeURIComponent(shift.paymentHash)}`}
         className="focus-ring mt-4 inline-flex rounded-full border border-rain/40 px-3 py-2 text-sm text-rain"
@@ -74,6 +77,18 @@ export function ReceiptCard({ shift }: { shift: PublicShift }) {
         Verify this receipt
       </Link>
     </article>
+  );
+}
+
+function ShortField({ label, value }: { label: string; value: string }) {
+  return (
+    <div>
+      <dt className="text-mist">{label}</dt>
+      <dd className="mt-1 flex items-center gap-2">
+        <span className="font-mono text-xs">{shortHash(value, 14, 8)}</span>
+        <CopyButton value={value} />
+      </dd>
+    </div>
   );
 }
 

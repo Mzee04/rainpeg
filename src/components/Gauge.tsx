@@ -4,10 +4,14 @@ export function Gauge({
   value,
   threshold,
   hourly,
+  hourlyTimes,
+  hourlyPast,
 }: {
   value: number | null;
   threshold: number;
   hourly?: number[];
+  hourlyTimes?: string[];
+  hourlyPast?: boolean[];
 }) {
   const max = Math.max(10, threshold * 2, (value ?? 0) * 1.2);
   const width = value == null ? 0 : Math.max(0, Math.min(100, (value / max) * 100));
@@ -36,17 +40,22 @@ export function Gauge({
       </div>
       {hourly && hourly.length > 0 ? (
         <div className="mt-4">
-          <p className="text-[11px] uppercase tracking-wide text-mist">Hourly rain, each bar is the previous hour</p>
-          <div className="mt-2 flex h-16 items-end gap-1">
+          <p className="text-[11px] uppercase tracking-wide text-mist">Hourly modelled rain · solid bars are past, faded bars are forecast</p>
+          <div className="mt-2 flex h-20 items-end gap-1">
             {hourly.slice(0, 16).map((hour, index, series) => {
-              const peak = Math.max(...series.filter((value) => value > 0), 0);
+              const peak = Math.max(...series.filter((item) => item > 0), 0);
+              const past = hourlyPast?.[index] !== false;
+              const stamp = hourlyTimes?.[index];
+              const label = stamp ? `${stamp.slice(11, 13)}:00 UTC` : "";
               return (
-                <div
-                  key={`${index}-${hour}`}
-                  className="flex-1 rounded-sm bg-rain/70"
-                  style={{ height: `${hourlyBarPercent(hour, peak)}%` }}
-                  title={`${formatMm(hour)} mm`}
-                />
+                <div key={`${index}-${hour}`} className="flex min-w-0 flex-1 flex-col items-center justify-end gap-1">
+                  <div
+                    className={`w-full rounded-sm ${past ? "bg-rain/80" : "bg-rain/25"}`}
+                    style={{ height: `${Math.round(hourlyBarPercent(hour, peak) * 0.48)}px` }}
+                    title={`${label} ${formatMm(hour)} mm`}
+                  />
+                  <span className="truncate text-[9px] text-mist">{label}</span>
+                </div>
               );
             })}
           </div>

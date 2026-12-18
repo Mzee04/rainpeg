@@ -14,7 +14,7 @@ export function middleware(request: NextRequest) {
       httpOnly: true,
       sameSite: "lax",
       path: "/",
-      secure: request.nextUrl.protocol === "https:",
+      secure: process.env.NODE_ENV === "production" || request.headers.get("x-forwarded-proto") === "https",
       maxAge: 60 * 60 * 24 * 30,
     });
   }

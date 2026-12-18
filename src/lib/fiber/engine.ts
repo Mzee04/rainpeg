@@ -12,6 +12,7 @@ const ALLOWED = new Set([
   "settle_invoice",
   "cancel_invoice",
   "send_payment",
+  "get_payment",
 ]);
 
 export interface FiberEngine {
