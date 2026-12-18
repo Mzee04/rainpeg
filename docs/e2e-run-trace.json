@@ -1,0 +1,140 @@
+{
+  "product": "RainPeg",
+  "tagline": "Instant rain rebates over Nervos Fiber",
+  "generatedAt": "2026-12-17T22:42:01.272Z",
+  "mode": "Judge Sandbox · Simulated Fiber RPC",
+  "lifecycle": [
+    "create hold",
+    "live weather check",
+    "storm payout",
+    "receipt verify"
+  ],
+  "liveWeather": {
+    "url": "https://api.open-meteo.com/v1/forecast?latitude=6.5244&longitude=3.3792&current=rain%2Cprecipitation%2Cweather_code&hourly=rain%2Cprecipitation&timezone=auto&forecast_days=1",
+    "httpStatus": 200,
+    "city": "Lagos",
+    "latitude": 6.5244,
+    "longitude": 3.3792,
+    "observedAt": "2026-12-17T23:30",
+    "rainfallMmHr": 0,
+    "rawMillimetres": 0,
+    "intervalSeconds": 900,
+    "thresholdMmHr": 2,
+    "breached": false,
+    "weatherCode": 0,
+    "oracleHash": "0x7467b71dfc35630d12deb99774b55155f89c1904de143c7a46327e03f4eda30f",
+    "payloadRaw": "{\"latitude\":6.5026364,\"longitude\":3.397651,\"generationtime_ms\":0.19800662994384766,\"utc_offset_seconds\":3600,\"timezone\":\"Africa/Lagos\",\"timezone_abbreviation\":\"GMT+1\",\"elevation\":8.0,\"current_units\":{\"time\":\"iso8601\",\"interval\":\"seconds\",\"rain\":\"mm\",\"precipitation\":\"mm\",\"weather_code\":\"wmo code\"},\"current\":{\"time\":\"2026-12-17T23:30\",\"interval\":900,\"rain\":0.00,\"precipitation\":0.00,\"weather_code\":0},\"hourly_units\":{\"time\":\"iso8601\",\"rain\":\"mm\",\"precipitation\":\"mm\"},\"hourly\":{\"time\":[\"2026-12-17T00:00\",\"2026-12-17T01:00\",\"2026-12-17T02:00\",\"2026-12-17T03:00\",\"2026-12-17T04:00\",\"2026-12-17T05:00\",\"2026-12-17T06:00\",\"2026-12-17T07:00\",\"2026-12-17T08:00\",\"2026-12-17T09:00\",\"2026-12-17T10:00\",\"2026-12-17T11:00\",\"2026-12-17T12:00\",\"2026-12-17T13:00\",\"2026-12-17T14:00\",\"2026-12-17T15:00\",\"2026-12-17T16:00\",\"2026-12-17T17:00\",\"2026-12-17T18:00\",\"2026-12-17T19:00\",\"2026-12-17T20:00\",\"2026-12-17T21:00\",\"2026-12-17T22:00\",\"2026-12-17T23:00\"],\"rain\":[0.00,0.00,0.00,0.00,0.00,0.00,0.00,0.00,0.00,0.00,0.00,0.00,0.00,0.00,0.00,0.10,0.50,0.50,0.20,0.00,0.00,0.00,0.00,0.00],\"precipitation\":[0.00,0.00,0.00,0.00,0.00,0.00,0.00,0.00,0.00,0.00,0.00,0.00,0.00,0.00,0.00,0.70,2.60,0.80,0.30,0.00,0.00,0.00,0.00,0.00]}}"
+  },
+  "hold": {
+    "paymentHash": "0x18a97f40f53bbee9b4d73366b90e74f8810bd0b5925426808889ceadb12e61e9",
+    "invoiceAddress": "fibt1rz5h7s848wlwndxhxdntjrn5lzqsh594jf2zdqyg3882mvfwv85s8gakgw",
+    "invoiceStatusAfterLock": "Received",
+    "stakeCkb": 25,
+    "payoutCkb": 200,
+    "city": "Lagos",
+    "calls": [
+      {
+        "method": "node_info",
+        "latencyMs": 0.31,
+        "ok": true,
+        "error": null
+      },
+      {
+        "method": "new_invoice",
+        "latencyMs": 0.62,
+        "ok": true,
+        "error": null
+      },
+      {
+        "method": "send_payment",
+        "latencyMs": 0.31,
+        "ok": true,
+        "error": null
+      },
+      {
+        "method": "get_invoice",
+        "latencyMs": 0.07,
+        "ok": true,
+        "error": null
+      },
+      {
+        "method": "list_channels",
+        "latencyMs": 0.11,
+        "ok": true,
+        "error": null
+      }
+    ]
+  },
+  "liveCheck": {
+    "invoiceStatus": "Received",
+    "rainfallMmHr": 0,
+    "observedAt": "2026-12-17T23:30",
+    "breached": false,
+    "keptHold": true
+  },
+  "storm": {
+    "reading": {
+      "label": "Judge Demo: Simulate Storm (6.4 mm/hr)",
+      "rainfallMmHr": 6.4,
+      "oracleHash": "0x418ec542e055b2b7b2c97d540b0a82020cb1573331c1589c7bffef0beb3f3302"
+    },
+    "latencyMs": 0.46,
+    "calls": [
+      {
+        "method": "settle_invoice",
+        "latencyMs": 0.12,
+        "ok": true,
+        "error": null
+      },
+      {
+        "method": "send_payment",
+        "latencyMs": 0.22,
+        "ok": true,
+        "error": null
+      },
+      {
+        "method": "get_invoice",
+        "latencyMs": 0.02,
+        "ok": true,
+        "error": null
+      },
+      {
+        "method": "list_channels",
+        "latencyMs": 0.03,
+        "ok": true,
+        "error": null
+      }
+    ],
+    "receipt": {
+      "paymentHash": "0x18a97f40f53bbee9b4d73366b90e74f8810bd0b5925426808889ceadb12e61e9",
+      "preimage": "0x86cd9b8ab223a6a2b38fded11b28b919411b3b0c53c729fc7b807c9f65b9aba6",
+      "preimageMatches": true,
+      "payoutCkb": 200,
+      "payoutPaymentHash": "0xf4a37fc1bcfe186c97a7d1b40837b757b4c87442ef3e83468d536799d2316c48",
+      "invoiceStatus": "Paid",
+      "observedAt": "2026-12-17T22:42:01.270Z",
+      "oracleHash": "0x418ec542e055b2b7b2c97d540b0a82020cb1573331c1589c7bffef0beb3f3302",
+      "openMeteoObservedAt": "2026-12-17T23:30",
+      "openMeteoRainfallMmHr": 0
+    }
+  },
+  "verification": {
+    "preimageMatches": true,
+    "invoiceStatus": "Paid",
+    "oracleMatches": true,
+    "oracleHash": "0x418ec542e055b2b7b2c97d540b0a82020cb1573331c1589c7bffef0beb3f3302",
+    "liveOracleMatches": true
+  },
+  "dryShift": {
+    "paymentHash": "0x448f4581a3fca862a58f9b4d7a6cc10d43cc2b173bfe41edf107570ec28331e5",
+    "invoiceStatus": "Cancelled",
+    "rainfallMmHr": 0,
+    "status": "refunded",
+    "preimageRevealed": false
+  },
+  "checks": {
+    "preimageMatches": true,
+    "oracleMatches": true,
+    "stormIs64": true
+  }
+}

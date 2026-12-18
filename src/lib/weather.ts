@@ -1,0 +1,151 @@
+import { DRY_MM_HR, STORM_MM_HR } from "@/lib/catalog";
+import { sha256OfUtf8 } from "@/lib/fiber/codec";
+import type { OracleSource } from "@/lib/types";
+
+export type WeatherReading = {
+  source: OracleSource;
+  label: string;
+  rainfallMmHr: number;
+  rawMillimetres: number | null;
+  intervalSeconds: number | null;
+  thresholdMmHr: number;
+  breached: boolean;
+  observedAt: string;
+  payloadRaw: string;
+  oracleHash: string;
+  weatherCode: number | null;
+  latitude: number;
+  longitude: number;
+  city: string;
+  hourlyMm: number[];
+};
+
+export function crossesThreshold(mmHr: number, threshold: number): boolean {
+  return Number.isFinite(mmHr) && Number.isFinite(threshold) && mmHr >= threshold;
+}
+
+/**
+ * Open-Meteo `current` precipitation is a backward-looking sum over `interval` seconds
+ * (often 900). Hourly `precipitation` is already the preceding hour sum, in mm.
+ */
+export function precipitationToMmHr(sumMm: number, intervalSeconds: number): number {
+  if (!Number.isFinite(sumMm) || sumMm < 0) throw new Error("rainfall must be a non-negative number");
+  if (!Number.isFinite(intervalSeconds) || intervalSeconds <= 0) throw new Error("interval must be positive");
+  return (sumMm * 3600) / intervalSeconds;
+}
+
+export function buildDemoReading(input: {
+  kind: "storm" | "dry";
+  paymentHash: string;
+  thresholdMmHr: number;
+  city: string;
+  latitude: number;
+  longitude: number;
+  observedAt: string;
+}): WeatherReading {
+  const rainfallMmHr = input.kind === "storm" ? STORM_MM_HR : DRY_MM_HR;
+  const label =
+    input.kind === "storm" ? "Judge Demo: Simulate Storm (6.4 mm/hr)" : "End Dry Shift (0.0 mm/hr)";
+  const payloadRaw = JSON.stringify({
+    kind: "rainpeg-judge-demo",
+    label,
+    payment_hash: input.paymentHash,
+    rainfall_mm_hr: rainfallMmHr,
+    threshold_mm_hr: input.thresholdMmHr,
+    city: input.city,
+    latitude: input.latitude,
+    longitude: input.longitude,
+    observed_at: input.observedAt,
+  });
+  return {
+    source: "judge-demo",
+    label,
+    rainfallMmHr,
+    rawMillimetres: rainfallMmHr,
+    intervalSeconds: 3600,
+    thresholdMmHr: input.thresholdMmHr,
+    breached: crossesThreshold(rainfallMmHr, input.thresholdMmHr),
+    observedAt: input.observedAt,
+    payloadRaw,
+    oracleHash: sha256OfUtf8(payloadRaw),
+    weatherCode: input.kind === "storm" ? 95 : 0,
+    latitude: input.latitude,
+    longitude: input.longitude,
+    city: input.city,
+    hourlyMm: [],
+  };
+}
+
+export function openMeteoUrl(latitude: number, longitude: number): string {
+  const url = new URL("https://api.open-meteo.com/v1/forecast");
+  url.searchParams.set("latitude", String(latitude));
+  url.searchParams.set("longitude", String(longitude));
+  url.searchParams.set("current", "rain,precipitation,weather_code");
+  url.searchParams.set("hourly", "rain,precipitation");
+  url.searchParams.set("timezone", "auto");
+  url.searchParams.set("forecast_days", "1");
+  return url.toString();
+}
+
+export async function fetchOpenMeteo(input: {
+  latitude: number;
+  longitude: number;
+  city: string;
+  thresholdMmHr: number;
+  fetchImpl?: typeof fetch;
+}): Promise<WeatherReading & { url: string; httpStatus: number }> {
+  const url = openMeteoUrl(input.latitude, input.longitude);
+  const doFetch = input.fetchImpl ?? fetch;
+  const response = await doFetch(url, {
+    headers: { accept: "application/json", "user-agent": "RainPeg/1.0 (hackathon)" },
+    cache: "no-store",
+  });
+  if (!response.ok) {
+    throw new Error(`Open-Meteo returned HTTP ${response.status}`);
+  }
+  const payloadRaw = await response.text();
+  if (payloadRaw.length > 500_000) throw new Error("Open-Meteo payload was unexpectedly large");
+  const parsed = JSON.parse(payloadRaw) as {
+    current?: {
+      time?: string;
+      interval?: number;
+      rain?: number | null;
+      precipitation?: number | null;
+      weather_code?: number | null;
+    };
+    hourly?: { precipitation?: unknown; rain?: unknown };
+  };
+  const current = parsed.current ?? {};
+  const interval = typeof current.interval === "number" && current.interval > 0 ? current.interval : 3600;
+  const precipitation = typeof current.precipitation === "number" ? current.precipitation : null;
+  const rain = typeof current.rain === "number" ? current.rain : null;
+  const sum = precipitation ?? rain;
+  if (sum == null) throw new Error("Open-Meteo did not return current rainfall");
+  const rainfallMmHr = precipitationToMmHr(sum, interval);
+  const hourlySource = Array.isArray(parsed.hourly?.precipitation)
+    ? parsed.hourly.precipitation
+    : Array.isArray(parsed.hourly?.rain)
+      ? parsed.hourly.rain
+      : [];
+  const hourlyMm = hourlySource.filter((value): value is number => typeof value === "number").slice(0, 24);
+  const observedAt = typeof current.time === "string" ? current.time : new Date().toISOString();
+  return {
+    source: "open-meteo",
+    label: "Check Live Open-Meteo Rainfall",
+    rainfallMmHr,
+    rawMillimetres: sum,
+    intervalSeconds: interval,
+    thresholdMmHr: input.thresholdMmHr,
+    breached: crossesThreshold(rainfallMmHr, input.thresholdMmHr),
+    observedAt,
+    payloadRaw,
+    oracleHash: sha256OfUtf8(payloadRaw),
+    weatherCode: typeof current.weather_code === "number" ? current.weather_code : null,
+    latitude: input.latitude,
+    longitude: input.longitude,
+    city: input.city,
+    hourlyMm,
+    url,
+    httpStatus: response.status,
+  };
+}
